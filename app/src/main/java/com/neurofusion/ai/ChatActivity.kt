@@ -36,6 +36,9 @@ import com.neurofusion.ai.cloud.AndroidCloudClient
 class ChatActivity : Activity() {
     private external fun gpuCounters(): LongArray
     private var selectedRoute="cpu"
+    private var loadedEvidenceKey:String?=null
+    private var autoRecoveryLoading=false
+    private val backendPrefs get()=getSharedPreferences("measuredBackend",MODE_PRIVATE)
     private var modelRoute="cpu"
     private lateinit var backendPicker: Spinner
     private var latestProof=""
@@ -104,18 +107,21 @@ class ChatActivity : Activity() {
             it.ellipsize = android.text.TextUtils.TruncateAt.END
             panel.addView(it)
         }
+        selectedRoute=if(backendPrefs.getBoolean("auto",false))"auto" else "cpu"
         backendPicker = Spinner(this).also { picker ->
             picker.contentDescription = "Вычислительный режим модели"
             picker.minimumHeight = ui.dp(48)
-            picker.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, listOf("CPU: эталон", "GPU OpenCL: эксперимент")).also {
+            picker.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, listOf("CPU: эталон", "GPU OpenCL: эксперимент", "Авто · по замерам")).also {
                 it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
             picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    selectedRoute = if (position == 1) "gpu" else "cpu"
+                    selectedRoute = when(position){1->"gpu";2->"auto";else->"cpu"}
+                    backendPrefs.edit().putBoolean("auto",selectedRoute=="auto").apply()
                 }
             }
+            picker.setSelection(if(selectedRoute=="auto")2 else 0)
             panel.addView(picker)
         }
         panel.addView(ui.caption("NPU / HTP: не включён в эту сборку"))
@@ -152,6 +158,7 @@ class ChatActivity : Activity() {
                 menu.add(0,5,4,"Тестирование: проверочный промт")
                 menu.add(0,8,5,"Быстрый локальный тест (4 задачи)")
                 menu.add(0,9,6,"Сравнить CPU / GPU автоматически")
+                menu.add(0,10,7,"Авто CPU / GPU · по замерам")
                 menu.add(0,6,6,"Отправить журнал тестов")
                 menu.add(0,7,7,"Удалить журнал тестов")
                 setOnMenuItemClickListener { item ->
@@ -165,6 +172,7 @@ class ChatActivity : Activity() {
                         7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
                         8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
                         9 -> { chooseComparison(); true }
+                        10 -> { chooseMeasuredBackend(); true }
                         else -> false
                     }
                 }
@@ -197,7 +205,7 @@ class ChatActivity : Activity() {
         }
         prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
         val actions=row(root)
-        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
+        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(prepareAutoForTurn() && !stopping && !closing){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text) else adaptiveTurn(text,mode) } else if(!closing)prompt.setText(text) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
         stopButton=button("Стоп",actions){ requestStop() }
         setContentView(root)
         root.requestApplyInsets()
@@ -238,6 +246,49 @@ class ChatActivity : Activity() {
             }
         }
     }
+    private fun evidenceKey(identity:TestReport.Identity,context:Int):String {
+        val fields=listOf(android.os.Build.MANUFACTURER,android.os.Build.MODEL,android.os.Build.DEVICE,android.os.Build.FINGERPRINT,
+            android.os.Build.VERSION.SDK_INT.toString(),MeasuredBackend.RUNTIME,identity.sha256,identity.bytes.toString(),context.toString())
+        return java.security.MessageDigest.getInstance("SHA-256").digest(fields.joinToString("|").toByteArray(Charsets.UTF_8))
+            .joinToString(""){ "%02x".format(it.toInt() and 255) }
+    }
+    private fun evidence(identity:TestReport.Identity,context:Int,key:String):MeasuredBackend.Evidence? {
+        val prefs=backendPrefs
+        if(prefs.getBoolean("blocked:$key",false))return null
+        MeasuredBackend.decode(prefs.getString("evidence:$key",null))?.let{return it}
+        if(prefs.getBoolean("checked:$key",false))return null
+        val read=runCatching{testReport.export()}.getOrNull()
+        val result=MeasuredBackend.fromReport(read,identity.sha256,identity.bytes,context,key,allowLegacy=true)
+        prefs.edit().putBoolean("checked:$key",true).apply()
+        if(result!=null)prefs.edit().putString("evidence:$key",result.json()).apply()
+        return result
+    }
+    private fun chooseMeasuredBackend(){
+        if(active!=null || thermal>=3){
+            Toast.makeText(this,"Сначала завершите операцию и дождитесь охлаждения",Toast.LENGTH_SHORT).show();return
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Авто CPU / GPU")
+            .setMessage("При подтверждённых локальных замерах приложение выберет GPU для длинного сеанса. Первая загрузка GPU может занять десятки секунд; затем модель останется загруженной. Без доказательства ускорения — CPU. Переход не выполняется во время генерации.")
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("Со следующего запуска"){_,_->selectedRoute="auto";backendPrefs.edit().putBoolean("auto",true).apply();backendPicker.setSelection(2);status.text="Авто включено для следующей загрузки; текущая модель не изменена"}
+            .setPositiveButton("Применить сейчас"){_,_->
+                if(active!=null)return@setPositiveButton
+                val savedHistory=history.toList()
+                val savedText=output.text.toString()
+                val existing=loadedModelFile
+                val ctx=loadedContext
+                selectedRoute="auto";backendPrefs.edit().putBoolean("auto",true).apply();backendPicker.setSelection(2)
+                launchOperation {
+                    try {
+                        if(model!=null && modelRoute=="gpu" && loadedEvidenceKey?.let{MeasuredBackend.select(true,MeasuredBackend.decode(backendPrefs.getString("evidence:$it",null)),backendPrefs.getBoolean("blocked:$it",false),thermal,true)=="gpu"}==true) {status.text="GPU уже загружен; переключение не требуется";return@launchOperation}
+                        load(existing,"auto",if(existing!=null)ctx else null)
+                    } finally {
+                        output.text=savedText
+                        history.clear();if(model!=null)history.addAll(savedHistory)
+                    }
+                }
+            }.show()
+    }
     private fun chooseComparison(){
         val loaded=loadedModelFile
         if(active!=null || model==null || loaded==null || thermal>=3){
@@ -252,6 +303,7 @@ class ChatActivity : Activity() {
         if(active!=null || model==null || thermal>=3)return
         val case=TestReport.cases.first { it.id=="ru01" }
         val savedContext=loadedContext
+        val savedAuto=selectedRoute=="auto"
         val savedHistory=history.toList()
         val savedTranscript=output.text.toString()
         launchOperation(true){
@@ -288,7 +340,7 @@ class ChatActivity : Activity() {
                     if(changed && !closing){
                         benchRestoring=true;benchLoading=true
                         try{
-                            selectedRoute="cpu";backendPicker.setSelection(0)
+                            selectedRoute=if(savedAuto)"auto" else "cpu";backendPicker.setSelection(if(savedAuto)2 else 0)
                             if(model!=null && modelRoute=="cpu" && loadedModelFile==loaded && loadedContext==savedContext)restored=true
                             else {
                                 closeModel()
@@ -300,7 +352,12 @@ class ChatActivity : Activity() {
                         history.clear();if(restored)history.addAll(savedHistory)
                         status.text=if(restored)"Сравнение завершено или остановлено. CPU восстановлен; отправьте журнал." else "Сравнение завершено или остановлено. CPU не загружен: остудите устройство, затем нажмите «Загрузить»."
                     }
-                    if(!closing)identity?.let{saveComparisonStage(it,"cpu",if(changed && restored)"cpu_restored" else if(changed)"cpu_restore_needed" else "unchanged",null)}
+                    if(!closing)identity?.let{
+                        val key=evidenceKey(it,savedContext)
+                        val found=MeasuredBackend.fromReport(runCatching{testReport.export()}.getOrNull(),it.sha256,it.bytes,savedContext,key,onlyId=comparisonId)
+                        if(found!=null)backendPrefs.edit().putString("evidence:$key",found.json()).putBoolean("blocked:$key",false).putBoolean("checked:$key",true).apply()
+                        saveComparisonStage(it,"cpu",if(changed && restored)"cpu_restored" else if(changed)"cpu_restore_needed" else "unchanged",null)
+                    }
                     comparisonId=null;comparisonLoadMs=null;autoBench=false;benchLoading=false;benchRestoring=false
                 }
             }
@@ -388,8 +445,8 @@ class ChatActivity : Activity() {
         }
     }
     private suspend fun load(exactFile:File?=null,exactRoute:String?=null,exactContext:Int?=null){
-        val request=exactRoute?:selectedRoute
-        status.text="Загрузка: "+request+" (явный маршрут, без авто-fallback)"
+        val desired=exactRoute?:selectedRoute
+        status.text="Загрузка: "+desired
         require(thermal<3){"Телефон перегрет"}
         closeModel()
         val chosen = exactFile?:selectedModelFile()
@@ -418,23 +475,62 @@ class ChatActivity : Activity() {
         }
         require(chosen.isFile){"Встроенная модель отсутствует в этой тестовой сборке. Импортируйте GGUF."}
         requireAvailableRam(chosen.length())
+        val identity=if(descriptor!=null)TestReport.Identity(descriptor.sha256,descriptor.bytes) else if(desired=="auto")runInterruptible(Dispatchers.IO){testReport.identity(chosen)} else null
+        val key=identity?.let{evidenceKey(it,requestedContext)}
+        val measured=if(desired=="auto" && identity!=null && key!=null)evidence(identity,requestedContext,key) else null
+        var request=if(desired=="auto")MeasuredBackend.select(true,measured,key?.let{backendPrefs.getBoolean("blocked:$it",false)}?:false,thermal,true) else desired
+        if(desired=="auto" && request=="gpu")status.text="Авто: подготовка GPU, по замерам ~"+(measured!!.gpuLoad/1000)+" с; затем без повторной загрузки"
+        else status.text="Загрузка: "+request
         var candidate:LlmWrapper?=null
-        try{
+        suspend fun create(route:String){
             withContext(Dispatchers.IO){
                 android.system.Os.setenv("GGML_SCHED_DEBUG","0",true)
                 GenieXSdk.getInstance().init(applicationContext)
                 requireAvailableRam(chosen.length())
                 val threads=Runtime.getRuntime().availableProcessors().coerceIn(1,6)
                 candidate=LlmWrapper.builder().llmCreateInput(LlmCreateInput(
-                    model_path=chosen.absolutePath,config=ModelConfig(nCtx=requestedContext,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
-                    runtime_id="llama_cpp",compute_unit=LocalPolicy.route(request))).build().getOrThrow()
+                    model_path=chosen.absolutePath,config=ModelConfig(nCtx=requestedContext,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(route=="gpu") -1 else 0),
+                    runtime_id="llama_cpp",compute_unit=LocalPolicy.route(route))).build().getOrThrow()
             }
-            model=checkNotNull(candidate);candidate=null;modelRoute=request;loadedModelFile=chosen;loadedContext=requestedContext
-            history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст $loadedContext"; output.text=""
+        }
+        try{
+            try{create(request)}catch(e:CancellationException){throw e}
+            catch(e:Throwable){
+                if(desired!="auto" || request!="gpu" || thermal>=3)throw e
+                candidate?.let{withContext(NonCancellable+Dispatchers.IO){it.close()}};candidate=null
+                key?.let{backendPrefs.edit().putBoolean("blocked:$it",true).apply()}
+                requireAvailableRam(chosen.length())
+                request="cpu";status.text="GPU не загрузился — CPU; авто GPU заблокирован до нового замера"
+                create("cpu")
+            }
+            model=checkNotNull(candidate);candidate=null;modelRoute=request;loadedModelFile=chosen;loadedContext=requestedContext;loadedEvidenceKey=key
+            history.clear();status.text=(if(desired=="auto")"Авто · " else "")+modelRoute+" • модель загружена • контекст $loadedContext"; output.text=""
         } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
     }
+    private fun markGpuFailure(){
+        if(modelRoute=="gpu" && comparisonId==null)loadedEvidenceKey?.let{backendPrefs.edit().putBoolean("blocked:$it",true).apply()}
+    }
+    private suspend fun prepareAutoForTurn():Boolean {
+        val key=loadedEvidenceKey?:return model!=null
+        if(selectedRoute!="auto" || modelRoute!="gpu" || !backendPrefs.getBoolean("blocked:$key",false))return model!=null
+        val file=loadedModelFile?:return false
+        val ctx=loadedContext
+        val savedHistory=history.toList()
+        val savedText=output.text.toString()
+        autoRecoveryLoading=true
+        return try{
+            status.text="Предыдущий GPU-тест не подтверждён: восстановление CPU"
+            load(file,"cpu",ctx);true
+        } catch(e:CancellationException){throw e}
+        catch(_:Throwable){status.text="CPU не удалось загрузить; повторите после охлаждения или освобождения ОЗУ";false}
+        finally{
+            autoRecoveryLoading=false
+            output.text=savedText
+            history.clear();if(model!=null)history.addAll(savedHistory)
+        }
+    }
     private suspend fun closeModel(){
-        val old=model;model=null;loadedModelFile=null;loadedContext=LocalPolicy.CONTEXT;history.clear();testReport.invalidate()
+        val old=model;model=null;loadedModelFile=null;loadedEvidenceKey=null;loadedContext=LocalPolicy.CONTEXT;history.clear();testReport.invalidate()
         if(old!=null) withContext(NonCancellable+Dispatchers.IO){old.close()}
     }
     private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null)=coroutineScope {
@@ -475,7 +571,7 @@ class ChatActivity : Activity() {
                             answer.append(event.text);output.append(event.text);scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
                             if(thermal>=3 && !stopping) requestStop()
                         }
-                        is LlmStreamResult.Error -> throw event.throwable
+                        is LlmStreamResult.Error -> { markGpuFailure();throw event.throwable }
                         is LlmStreamResult.Completed -> {
                             completed=true
                             profile=event.profile
@@ -491,7 +587,7 @@ class ChatActivity : Activity() {
             latestProof=verdict+"; request="+request+"; deltas(gpuKernels,syncs,splits)="+delta+"; generated="+(p?.generatedTokens?:0)+"; TTFT_ms="+(p?.ttftMs?:-1)+"; tok_per_sec="+(p?.decodingSpeed?:-1)+"; peak_sampled_PSS_KiB="+pss.get()+"; thermal="+thermal+"; completed="+completed
             android.util.Log.i("NeuroFusionProof",latestProof)
             if(p!=null)status.text=latestProof
-            if(request=="gpu" && !proven){output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
+            if(request=="gpu" && !proven){markGpuFailure();output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
             if(test==null && completed && !stopping && answer.isNotBlank()){
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
@@ -499,6 +595,7 @@ class ChatActivity : Activity() {
             if(!completed)status.text="Поток завершён без профиля. Первый фрагмент: "+(first?.toString()?:"нет")
         } catch(e:Throwable){
             if(test!=null)testError=e.javaClass.simpleName
+            if(request=="gpu" && e !is CancellationException)markGpuFailure()
             throw e
         } finally {
             withContext(NonCancellable){monitor.cancelAndJoin();stopJob?.join();stopJob=null
@@ -511,7 +608,7 @@ class ChatActivity : Activity() {
                         put("model_sha256",identity.sha256);put("model_bytes",identity.bytes)
                         val bundled=bundledRegistry.firstOrNull{ it.sha256==identity.sha256 && it.bytes==identity.bytes }
                         if(bundled!=null){put("model_id",bundled.id);put("quant",bundled.asset.substringAfterLast("-").substringBefore(".gguf"))}
-                        put("runtime","GenieX llama_cpp");put("case_id",test.id);put("prompt",test.prompt)
+                        put("runtime","GenieX llama_cpp");put("runtime_build",MeasuredBackend.RUNTIME);put("backend_device_key",evidenceKey(identity,loadedContext));put("case_id",test.id);put("prompt",test.prompt)
                         put("expected_json",test.expected?:org.json.JSONObject.NULL)
                         put("requested_backend",request);put("actual_backend",if(testProven)"gpu_compute_proven" else if(request=="cpu")"cpu_requested" else "unknown")
                         put("gpu_deltas",org.json.JSONArray(testDelta));put("npu_verified",false)
@@ -692,7 +789,7 @@ class ChatActivity : Activity() {
                         out.append(event.text)
                         require(out.length<=32768){"Ответ слишком велик"}
                     }
-                    is LlmStreamResult.Error -> throw event.throwable
+                    is LlmStreamResult.Error -> { markGpuFailure();throw event.throwable }
                     is LlmStreamResult.Completed -> completed=true
                 }
             }
@@ -705,6 +802,7 @@ class ChatActivity : Activity() {
         }
     }
     private fun requestStop(){
+        if(autoRecoveryLoading){stopping=true;status.text="Отмена после восстановления CPU…";refresh();return}
         if(autoBench && benchRestoring){status.text="Восстановление CPU…";return}
         if(autoBench && benchLoading){stopping=true;status.text="Отмена после завершения загрузки…";refresh();return}
         if(testHashing){active?.cancel(); status.text="Проверка модели отменена";return}
@@ -716,7 +814,7 @@ class ChatActivity : Activity() {
         stopJob=scope.launch { engine.stopStream().onFailure{if(!closing)status.text="Ошибка остановки: "+it.message} }
     }
     override fun onStop(){
-        if(autoBench && !benchRestoring)requestStop()
+        if(autoRecoveryLoading || (autoBench && !benchRestoring))requestStop()
         cloudMetadataApproved=false
         if(testHashing)active?.cancel()
         hybridCancel?.let { it.cancel();active?.cancel() }
