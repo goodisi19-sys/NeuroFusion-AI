@@ -58,3 +58,10 @@ Android SDK 37; QTI SM8750; 8 CPU; RAM 11,661,385,728 B; initially available 3,6
 
 ## Local-first sequencing and browser connection
 - CI #49 confirmed adaptive app base. Auto now computes exactly one local structured draft before metadata or disclosure; simple/adequate answers use no cloud calls. Difficult/forced turns need in-screen metadata/no-BYOK consent and exact prompt/model consent, reuse fresh same-client catalogue, one cloud call and local verifier. Browser PKCE connection merged from CI #48; separate non-exported Activity, local-only callback, encrypted key vault, explicit user sign-in, no auto approval, manual key fallback. All live provider/device tests pending. FreeModelSelector uses verified free IDs only with deterministic provisional unranked selection.
+
+## Integrated explicit local test report
+- CI #45 confirmed report storage and fixture tests; merged into bundle + GPU + adaptive + OAuth integration after CI #50 success. Tests bypass adaptive/cloud and conversation history; four-case quick suite and explicit export/delete. Model identity taken from actual loaded file, SHA-256 and bytes, registry match ID/quant where established. GPU deltas/actual evidence, profile, RAM and thermal sampled; no ordinary chat or credential logging. Physical quality and thermal/latency acceptance still pending.
+
+## Preliminary desktop-only quality smoke (not accepted)
+- llama.cpp b11938, CPU only, Qwen3.5-2B-Q4_0 (SHA-256 cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1), 9 fixed corpus smoke cases, nonthinking, temperature 0, seed 42, context 2048. Strict score 2/9 (ru05, ru09). ru01 facts correct but room was a string; logic02 numeric value correct but wrapper object; logic01/05 and three code tasks incorrect. Desktop median decode 0.372 tokens/s is cloud CPU only, not phone speed. Model not accepted as quality.
+- Qwen3-4B-Instruct-2507 Q3_K_S (SHA prefix 0ce20058) downloading for matched comparison. Do not repin model until comparison.

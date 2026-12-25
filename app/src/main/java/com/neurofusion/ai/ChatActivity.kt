@@ -37,6 +37,9 @@ class ChatActivity : Activity() {
     private var modelRoute="cpu"
     private lateinit var backendPicker: Spinner
     private var latestProof=""
+    private val testReport by lazy { TestReport(filesDir) }
+    private var loadedModelFile:File?=null
+    private var testHashing=false
     private lateinit var modePicker: Spinner
     private var selectedMode=AdaptiveRouter.Mode.LOCAL_ONLY
     private var hybridCancel:AdaptiveRouter.Cancel?=null
@@ -138,12 +141,20 @@ class ChatActivity : Activity() {
                 menu.add(0,2,1,"Лицензии движка")
                 menu.add(0,3,2,"Отчёт теста CPU / GPU")
                 menu.add(0,4,3,"Облако (вручную)")
+                menu.add(0,5,4,"Тестирование: проверочный промт")
+                menu.add(0,8,5,"Быстрый локальный тест (4 задачи)")
+                menu.add(0,6,6,"Отправить журнал тестов")
+                menu.add(0,7,7,"Удалить журнал тестов")
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
                         1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
                         2 -> { val msg = listOf("GenieX-LICENSE","Qwen3.5-2B-NOTICE","Qwen3.5-2B-APACHE-2.0").joinToString("\n\n"){name -> assets.open("licenses/"+name).bufferedReader().use{it.readText()}}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("Лицензии").setMessage(msg).setPositiveButton("ОК",null).show(); true }
                         3 -> { if(latestProof.isNotBlank()) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,latestProof),"Отчёт")); else Toast.makeText(this@ChatActivity,"Нет выполненного теста",Toast.LENGTH_SHORT).show(); true }
                         4 -> { if(active == null) startActivity(Intent(this@ChatActivity, com.neurofusion.ai.cloud.CloudActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
+                        5 -> { chooseTest(); true }
+                        6 -> { if(active==null) shareTests(); true }
+                        7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
+                        8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
                         else -> false
                     }
                 }
@@ -183,6 +194,43 @@ class ChatActivity : Activity() {
         refresh()
         if (hasBundle() || modelFile.isFile) launchOperation { load() }
     }
+    private fun shareTests(){
+        val report=try{testReport.export()}catch(_:Exception){null}
+        if(report==null) Toast.makeText(this,"Нет журнала тестов",Toast.LENGTH_SHORT).show()
+        else startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report),"Журнал тестов"))
+    }
+    private fun chooseTest(){
+        if(active!=null || model==null || thermal>=3){
+            Toast.makeText(this,"Сначала загрузите модель и завершите другие операции",Toast.LENGTH_SHORT).show();return
+        }
+        val cases=TestReport.cases
+        android.app.AlertDialog.Builder(this).setTitle("Тестирование • промт и ответ сохранятся на устройстве")
+            .setItems((cases.map{it.id+": "+it.prompt.take(58)}+"Свой проверочный промт").toTypedArray()){_,i->
+                if(i<cases.size) runTest(cases[i])
+                else {
+                    val edit=EditText(this).apply{hint="Проверочный промт, без личных данных";filters=arrayOf(android.text.InputFilter.LengthFilter(1600))}
+                    android.app.AlertDialog.Builder(this).setTitle("Только локальный тест; текст войдёт в журнал").setView(edit)
+                        .setNegativeButton("Отмена",null).setPositiveButton("Тест"){_,_->val text=edit.text.toString().trim();if(text.isNotEmpty())runTest(TestReport.Case("custom",text,null))}.show()
+                }
+            }.setNegativeButton("Отмена",null).show()
+    }
+    private fun runTest(case:TestReport.Case)=runTests(listOf(case))
+    private fun runTests(cases:List<TestReport.Case>){
+        if(cases.isEmpty() || !LocalPolicy.canGenerate(model!=null,active!=null,cases.first().prompt.length,thermal))return
+        launchOperation(true){
+            val loaded=checkNotNull(loadedModelFile){"Файл загруженной модели неизвестен"}
+            status.text="Тест: проверка SHA-256 фактически загруженной модели"
+            testHashing=true
+            val identity=try{runInterruptible(Dispatchers.IO){testReport.identity(loaded)}}finally{testHashing=false}
+            for(case in cases){
+                if(stopping || thermal>=3)break
+                generate(case.prompt,case,identity)
+            }
+        }
+    }
+    private fun memoryAvailable():Long {
+        val mi=ActivityManager.MemoryInfo();getSystemService(ActivityManager::class.java).getMemoryInfo(mi);return mi.availMem
+    }
     private fun refresh() {
         val idle = active == null
         backendPicker.isEnabled=idle && model==null
@@ -216,6 +264,7 @@ class ChatActivity : Activity() {
         if(requestCode==42 && resultCode==RESULT_OK) data?.data?.let{u->launchOperation { importFile(u) }}
     }
     private suspend fun importFile(uri: Uri){
+        testReport.invalidate()
         status.text="Импорт: копирование в закрытое хранилище"
         closeModel()
         withContext(Dispatchers.IO){
@@ -285,33 +334,40 @@ class ChatActivity : Activity() {
                     model_path=chosen.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
                     runtime_id="llama_cpp",compute_unit=LocalPolicy.route(request))).build().getOrThrow()
             }
-            model=checkNotNull(candidate);candidate=null;modelRoute=request
+            model=checkNotNull(candidate);candidate=null;modelRoute=request;loadedModelFile=chosen
             history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст 2048"; output.text=""
         } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
     }
     private suspend fun closeModel(){
-        val old=model;model=null;history.clear()
+        val old=model;model=null;loadedModelFile=null;history.clear();testReport.invalidate()
         if(old!=null) withContext(NonCancellable+Dispatchers.IO){old.close()}
     }
-    private suspend fun generate(text:String)=coroutineScope {
+    private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null)=coroutineScope {
         val engine=checkNotNull(model)
         require(thermal<3){"Высокая температура"}
         val request=modelRoute
         status.text=request+" • генерация; GPU не считается доказанным до отчёта"
-        output.append("\nВы: "+text+"\nИИ: ")
+        output.append(if(test!=null) "\nТест "+test.id+": "+text+"\nИИ: " else "\nВы: "+text+"\nИИ: ")
         val answer=StringBuilder()
         val pss=AtomicLong(Debug.getPss())
+        val testBeforeRam=if(test!=null)memoryAvailable() else 0L
+        val testBeforeThermal=thermal
+        val maxThermal=AtomicLong(testBeforeThermal.toLong())
+        val startedWall=System.currentTimeMillis()
         val monitor=launch(Dispatchers.IO){
-            while(isActive){pss.accumulateAndGet(Debug.getPss()) { a,b -> maxOf(a,b) };delay(250)}
+            while(isActive){pss.accumulateAndGet(Debug.getPss()) { a,b -> maxOf(a,b) };if(test!=null)maxThermal.accumulateAndGet(thermal.toLong()){a,b->maxOf(a,b)};delay(250)}
         }
         var completed=false
         var first:Long?=null
         val started=SystemClock.elapsedRealtime()
         val counterBefore=withContext(Dispatchers.IO){gpuCounters()}
         var profile:com.geniex.sdk.bean.ProfilingData?=null
+        var testError:String?=null
+        var testDelta:List<Long> = emptyList()
+        var testProven=false
         try {
             check(engine.reset()==0){"Не удалось сбросить контекст"}
-            val recent=history.takeLast(4).toMutableList()
+            val recent=if(test!=null) mutableListOf<ChatMessage>() else history.takeLast(4).toMutableList()
             while(recent.sumOf{it.content.length}>1800 && recent.size>=2){recent.removeAt(0);recent.removeAt(0)}
             val messages=(recent+ChatMessage("user",text)).toTypedArray()
             val template=engine.applyChatTemplate(messages,null,false).getOrThrow()
@@ -333,20 +389,54 @@ class ChatActivity : Activity() {
             val after=withContext(Dispatchers.IO){gpuCounters()}
             val proven=request=="gpu" && completed && LocalPolicy.gpuProof(counterBefore,after)
             val delta=if(counterBefore.size==3 && after.size==3) after.indices.map{if(counterBefore[it]<0||after[it]<counterBefore[it])-1 else after[it]-counterBefore[it]} else emptyList()
+            testDelta=delta;testProven=proven
             val p=profile
             val verdict=if(request=="cpu") "CPU requested" else if(proven) "GPU validated: OpenCL kernels + sync + scheduler split" else "GPU NOT PROVEN — reject benchmark; no CPU fallback requested"
             latestProof=verdict+"; request="+request+"; deltas(gpuKernels,syncs,splits)="+delta+"; generated="+(p?.generatedTokens?:0)+"; TTFT_ms="+(p?.ttftMs?:-1)+"; tok_per_sec="+(p?.decodingSpeed?:-1)+"; peak_sampled_PSS_KiB="+pss.get()+"; thermal="+thermal+"; completed="+completed
             android.util.Log.i("NeuroFusionProof",latestProof)
             if(p!=null)status.text=latestProof
             if(request=="gpu" && !proven){output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
-            if(completed && !stopping && answer.isNotBlank()){
+            if(test==null && completed && !stopping && answer.isNotBlank()){
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
             }
             if(!completed)status.text="Поток завершён без профиля. Первый фрагмент: "+(first?.toString()?:"нет")
-        } finally {monitor.cancelAndJoin();stopJob?.join();stopJob=null}
+        } catch(e:Throwable){
+            if(test!=null)testError=e.javaClass.simpleName
+            throw e
+        } finally {
+            withContext(NonCancellable){monitor.cancelAndJoin();stopJob?.join();stopJob=null
+                if(test!=null && identity!=null){
+                    val p=profile
+                    val row=org.json.JSONObject().apply {
+                        put("type","llm_local_test");put("timestamp_epoch_ms",startedWall)
+                        put("app_version",packageManager.getPackageInfo(packageName,0).versionName)
+                        put("model_sha256",identity.sha256);put("model_bytes",identity.bytes)
+                        val bundled=bundledRegistry.firstOrNull{ it.sha256==identity.sha256 && it.bytes==identity.bytes }
+                        if(bundled!=null){put("model_id",bundled.id);put("quant",bundled.asset.substringAfterLast("-").substringBefore(".gguf"))}
+                        put("runtime","GenieX llama_cpp");put("case_id",test.id);put("prompt",test.prompt)
+                        put("expected_json",test.expected?:org.json.JSONObject.NULL)
+                        put("requested_backend",request);put("actual_backend",if(testProven)"gpu_compute_proven" else if(request=="cpu")"cpu_requested" else "unknown")
+                        put("gpu_deltas",org.json.JSONArray(testDelta));put("npu_verified",false)
+                        put("max_tokens",LocalPolicy.MAX_OUTPUT);put("context",LocalPolicy.CONTEXT);put("sampler","SDK default (not explicitly overridden)")
+                        put("status",if(stopping)"cancelled" else if(testError!=null)"error" else if(completed)"completed" else "incomplete")
+                        put("error_type",testError?:org.json.JSONObject.NULL);put("stop_reason",p?.stopReason?:org.json.JSONObject.NULL)
+                        put("wall_ms",SystemClock.elapsedRealtime()-started);put("first_fragment_ms",first?:org.json.JSONObject.NULL)
+                        put("ttft_ms",p?.ttftMs?.let{TestReport.finite(it)}?:org.json.JSONObject.NULL)
+                        put("prefill_ms",p?.promptTimeMs?.let{TestReport.finite(it)}?:org.json.JSONObject.NULL)
+                        put("decode_ms",p?.decodeTimeMs?.let{TestReport.finite(it)}?:org.json.JSONObject.NULL)
+                        put("prefill_tps",p?.prefillSpeed?.let{TestReport.finite(it)}?:org.json.JSONObject.NULL)
+                        put("decode_tps",p?.decodingSpeed?.let{TestReport.finite(it)}?:org.json.JSONObject.NULL)
+                        put("input_tokens",p?.promptTokens?:org.json.JSONObject.NULL);put("output_tokens",p?.generatedTokens?:org.json.JSONObject.NULL)
+                        put("available_ram_before_bytes",testBeforeRam);put("available_ram_after_bytes",memoryAvailable());put("peak_sampled_pss_kib",pss.get())
+                        put("thermal_before",testBeforeThermal);put("thermal_max_sampled",maxOf(thermal.toLong(),maxThermal.get()));put("thermal_after",thermal)
+                        val fields=TestReport.answerFields(answer.toString());put("answer",fields.getString("answer"));put("answer_truncated",fields.getBoolean("answer_truncated"))
+                    }
+                    try{withContext(Dispatchers.IO){testReport.record(row)}}catch(_:Exception){if(!closing)status.text="Не удалось сохранить журнал теста"}
+                }
+            }
+        }
     }
-
     // No credential reads or outbound calls in the default LOCAL_ONLY stream.
     private fun networkValidated():Boolean = runCatching {
         val cm=getSystemService(android.net.ConnectivityManager::class.java)
@@ -517,6 +607,7 @@ class ChatActivity : Activity() {
         }
     }
     private fun requestStop(){
+        if(testHashing){active?.cancel(); status.text="Проверка модели отменена";return}
         hybridCancel?.let { token -> token.cancel(); active?.cancel(); status.text="Отмена…";return }
         if (preparingBundle) { active?.cancel(); status.text="Подготовка отменена. Нажмите «Загрузить» для повторной попытки."; return }
         val engine=model?:return
@@ -526,6 +617,7 @@ class ChatActivity : Activity() {
     }
     override fun onStop(){
         cloudMetadataApproved=false
+        if(testHashing)active?.cancel()
         hybridCancel?.let { it.cancel();active?.cancel() }
         super.onStop()
     }
