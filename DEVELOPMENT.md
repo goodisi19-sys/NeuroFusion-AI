@@ -26,3 +26,9 @@ Android SDK setup and Java compile succeeded; CPU unit test task completed. Nati
 - SAF import app-private GGUF file, validates magic, atomic rename, bounded copy, reserves disk space; no model download/network permission, CPU explicit. Model chosen by user; no model weights distributed.
 - Model create/reset/stream/cancel/close using SDK. TTFT and tokens/sec from SDK profile, sampled PSS, thermal state, short history, cap response 512 tokens. Diagnostic remains accessible. Screen and lifecycle acceptance on physical device pending.
 - CPU policy unit tests and ARM64 compile via Actions; statuses separate, APK not promised until CI success. No cloud API wired.
+
+## Физическая диагностика 0.1 (пользователь, iQOO V2463A)
+Android SDK 37; QTI SM8750; 8 CPU; RAM 11,661,385,728 B; initially available 3,619,397,632 B; thermal 0 before/after. CPU validated=true, checksum 32985464176640, wall 18,265,625ns/20 runs. GPU Adreno 830 GLES 3.2 validated_compute, checksum 6442811392, wall 1,855,833 ns/65536 elements. NNAPI only nnapi-reference type2 nonaccelerator; NPU execution remains unknown (direct vendor runtime to be checked). CPU and GLES computations are different and not directly comparable or LLM throughput. 
+- Local CPU proof uses a conservative load gate: available RAM minus model file size, 1 GiB reserve and 256 MiB minimum context estimate. This is admission, not guaranteed OOM avoidance. On user's current available RAM, 2B Q4 baseline is preferred to 4B Q4; model selection still needs measured inference.
+
+- CI #6 (9fcaa51e51d446291a683582b3c6c2c03a88950d): verified build/unit tests, pinned CPU runtime checksum, artifact uploaded. Runtime inference on physical device still pending. RAM gate added afterward, rebuild required.

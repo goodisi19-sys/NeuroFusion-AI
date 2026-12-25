@@ -1,5 +1,6 @@
 package com.neurofusion.ai
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -139,6 +140,8 @@ class ChatActivity : Activity() {
         require(modelFile.isFile)
         require(thermal<3){"Телефон перегрет"}
         closeModel()
+        val mi=ActivityManager.MemoryInfo(); getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
+        require(!mi.lowMemory && LocalPolicy.canLoad(modelFile.length(), mi.availMem)){"Недостаточно свободной ОЗУ: ${mi.availMem/1048576} МБ. Выберите меньшую GGUF (например 0.6–2B Q4)."}
         var candidate:LlmWrapper?=null
         try{
             withContext(Dispatchers.IO){

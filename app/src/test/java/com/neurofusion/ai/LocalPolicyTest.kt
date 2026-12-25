@@ -10,6 +10,13 @@ class LocalPolicyTest {
   assertFalse(LocalPolicy.canGenerate(true,false,4,3))
   assertTrue(LocalPolicy.canGenerate(true,false,4,2))
  }
+ @Test fun ramAdmission(){
+  val free=3619397632L
+  assertTrue(LocalPolicy.canLoad(1210000000L,free))
+  assertFalse(LocalPolicy.canLoad(2380000000L,free))
+  assertFalse(LocalPolicy.canLoad(0L,Long.MAX_VALUE))
+  assertFalse(LocalPolicy.canLoad(500000L,100000L))
+ }
  @Test fun storageAndMagic() {
    assertTrue(LocalPolicy.validMagic(byteArrayOf(71,71,85,70)))
    assertFalse(LocalPolicy.validMagic(byteArrayOf(80,75,3,4)))

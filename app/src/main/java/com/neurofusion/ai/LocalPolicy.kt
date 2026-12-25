@@ -4,6 +4,8 @@ object LocalPolicy {
     const val MAX_OUTPUT = 512
     const val MAX_BYTES = 8L * 1024 * 1024 * 1024
     const val RESERVE_BYTES = 512L * 1024 * 1024
+    const val RAM_HEADROOM = 1280L * 1024 * 1024 // 1GiB reserve + 256MiB minimum context estimate
+    fun canLoad(modelBytes:Long, available:Long) = modelBytes>24 && available>=RAM_HEADROOM && modelBytes<=available-RAM_HEADROOM
     fun route() = "cpu"
     fun validMagic(bytes: ByteArray) = bytes.size == 4 && bytes.contentEquals(byteArrayOf(71,71,85,70))
     fun canCopy(size: Long, usable: Long): Boolean =
