@@ -72,7 +72,8 @@ class ChatActivity : Activity() {
     private val bundledRegistry = BundledModels.registry
     private fun bundledPrimary() = bundledRegistry.first { it.role == ModelRole.MAIN }
     private fun hasBundleAsset() = assets.list("models")?.contains(bundledPrimary().asset.substringAfterLast('/')) == true
-    private fun hasBundle() = hasBundleAsset() || File(filesDir,bundledPrimary().fileName).isFile
+    private val legacyBundleAvailable by lazy { LegacyModelSource.available(this,bundledPrimary()) }
+    private fun hasBundle() = hasBundleAsset() || File(filesDir,bundledPrimary().fileName).isFile || legacyBundleAvailable
     private val modelPrefs get() = getSharedPreferences("localModelSelection", MODE_PRIVATE)
     private fun useImported() = modelFile.isFile && (!hasBundle() || modelPrefs.getBoolean("imported",false))
     private fun selectedModelFile() = if (useImported()) modelFile else File(filesDir,bundledPrimary().fileName)
@@ -81,6 +82,7 @@ class ChatActivity : Activity() {
     private var pendingContinuation:ChatCompletionBudget.Pending?=null
     private var pendingMemoryAssisted=false
     private lateinit var importButton: Button
+    private lateinit var recoverButton: Button
     private lateinit var loadButton: Button
     private lateinit var unloadButton: Button
     private lateinit var removeButton: Button
@@ -109,7 +111,7 @@ class ChatActivity : Activity() {
         var settingsDialog:android.app.AlertDialog?=null
         val panel = ui.card()
         panel.addView(ui.caption("МОДЕЛЬ  /  CPU · GPU"))
-        status = ui.body(if(hasBundle()) "Встроенная Qwen3 4B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Сборка без модели · установите полную версию APK").also {
+        status = ui.body(if(hasBundle()) "Встроенная Qwen3 4B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Модель отсутствует · Меню → Модель и режим ответа → Восстановить из APK").also {
             it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             it.maxLines = 1
             it.textSize=12f
@@ -151,6 +153,8 @@ class ChatActivity : Activity() {
         removeButton = button("Удалить",second){
             android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};modelPrefs.edit().putBoolean("imported",false).apply();status.text="Копия удалена" } }.show()
         }.also { it.contentDescription = "Удалить локальную копию GGUF" }
+        val recoveryRow = row(panel)
+        recoverButton = button("Восстановить из APK",recoveryRow){ pickLegacyApk() }
         if(hasBundle()) {
             val bundleRow = row(panel)
             button("Встроенная Qwen3 4B",bundleRow){ launchOperation {
@@ -403,6 +407,7 @@ class ChatActivity : Activity() {
         backendPicker.isEnabled=idle && model==null
         modePicker.isEnabled=idle
         importButton.isEnabled=idle
+        recoverButton.isEnabled=idle
         loadButton.isEnabled=idle && (modelFile.exists() || hasBundle()) && model==null
         unloadButton.isEnabled=idle && model!=null
         removeButton.isEnabled=idle && modelFile.exists()
@@ -428,10 +433,16 @@ class ChatActivity : Activity() {
     private fun pick(){
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),42)
     }
+    @Suppress("DEPRECATION")
+    private fun pickLegacyApk(){
+        // SAF grants access only to the explicitly selected document; never install it.
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),43)
+    }
     @Deprecated("Activity API used for compatibility")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==42 && resultCode==RESULT_OK) data?.data?.let{u->launchOperation { importFile(u) }}
+        if(requestCode==43 && resultCode==RESULT_OK) data?.data?.let{u->launchOperation { load(migrationUri=u) }}
     }
     private suspend fun importFile(uri: Uri){
         testReport.invalidate()
@@ -471,13 +482,13 @@ class ChatActivity : Activity() {
             "Недостаточно свободной ОЗУ: ${mi.availMem/1048576} МБ, требуется около $needed МБ. Закройте ненужные приложения вручную и нажмите «Загрузить» снова."
         }
     }
-    private suspend fun load(exactFile:File?=null,exactRoute:String?=null,exactContext:Int?=null){
+    private suspend fun load(exactFile:File?=null,exactRoute:String?=null,exactContext:Int?=null,migrationUri:Uri?=null){
         val desired=exactRoute?:selectedRoute
         status.text="Загрузка: "+desired
         require(thermal<3){"Телефон перегрет"}
         closeModel()
-        val chosen = exactFile?:selectedModelFile()
-        val descriptor=if(exactFile==null && !useImported() && hasBundle()) bundledPrimary() else null
+        val chosen = exactFile?:if(migrationUri!=null) File(filesDir,bundledPrimary().fileName) else selectedModelFile()
+        val descriptor=if(migrationUri!=null || (exactFile==null && !useImported() && hasBundle())) bundledPrimary() else null
         val requestedContext=exactContext ?: descriptor?.context ?: LocalPolicy.CONTEXT
         if(descriptor!=null) requireAvailableRam(descriptor.bytes)
         if (descriptor!=null) {
@@ -488,8 +499,14 @@ class ChatActivity : Activity() {
                     val ctx=currentCoroutineContext()
                     var last=-1
                     BundledModels.install(descriptor,chosen,{
-                        require(hasBundleAsset()) { "Копия встроенной модели не прошла проверку. Установите полный APK с моделью." }
-                        assets.open(descriptor.asset)
+                        when {
+                            migrationUri!=null -> LegacyModelSource.openApkAsset(checkNotNull(contentResolver.openInputStream(migrationUri)){"Файл APK недоступен."},descriptor,{ctx.ensureActive(); check(thermal<3){"Телефон перегрет."}})
+                            hasBundleAsset() -> assets.open(descriptor.asset)
+                            legacyBundleAvailable -> try { LegacyModelSource.openInstalled(this@ChatActivity,descriptor) } catch(e:Exception) {
+                                throw IllegalStateException("Не удалось открыть модель старого приложения. Выберите «Восстановить из APK».",e)
+                            }
+                            else -> error("Модель отсутствует или повреждена. Выберите «Восстановить из APK» либо установите полный APK с моделью.")
+                        }
                     },
                         { filesDir.usableSpace },
                         { ctx.ensureActive(); check(thermal<3){"Телефон перегрет. Повторите загрузку после охлаждения."} },
@@ -502,6 +519,7 @@ class ChatActivity : Activity() {
                         })
                 }
             } finally { preparingBundle=false; refresh() }
+            if(migrationUri!=null) modelPrefs.edit().putBoolean("imported",false).apply()
         }
         require(chosen.isFile){"Модель отсутствует. Установите полную версию APK или импортируйте GGUF."}
         requireAvailableRam(chosen.length())
