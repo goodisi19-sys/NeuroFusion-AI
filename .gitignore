@@ -8,3 +8,6 @@
 
 /geniex-source/
 /app/libs/*SHA256SUMS
+
+/app/src/main/assets/models/*.gguf
+/app/src/main/assets/models/*.part

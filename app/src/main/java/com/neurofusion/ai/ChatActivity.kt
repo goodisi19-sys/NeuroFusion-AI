@@ -38,6 +38,13 @@ class ChatActivity : Activity() {
     private var generation = false
     private var stopping = false
     private var closing = false
+    private var preparingBundle = false
+    private val bundledRegistry = BundledModels.registry
+    private fun bundledPrimary() = bundledRegistry.first { it.role == ModelRole.MAIN }
+    private fun hasBundle() = assets.list("models")?.contains(bundledPrimary().asset.substringAfterLast('/')) == true
+    private val modelPrefs get() = getSharedPreferences("localModelSelection", MODE_PRIVATE)
+    private fun useImported() = modelFile.isFile && (!hasBundle() || modelPrefs.getBoolean("imported",false))
+    private fun selectedModelFile() = if (useImported()) modelFile else File(filesDir,bundledPrimary().fileName)
     private val history = ArrayList<ChatMessage>()
     private lateinit var importButton: Button
     private lateinit var loadButton: Button
@@ -68,7 +75,7 @@ class ChatActivity : Activity() {
         ui.space(root,12)
         val panel = ui.card()
         panel.addView(ui.caption("МОДЕЛЬ  /  CPU · GPU"))
-        status = ui.body("Выберите локальный GGUF и режим").also {
+        status = ui.body(if(hasBundle()) "Встроенная Qwen3.5 2B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Тестовая сборка без модели").also {
             it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             it.maxLines = 4
             it.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -103,8 +110,14 @@ class ChatActivity : Activity() {
         val second = row(panel)
         unloadButton = button("Выгрузить",second){ launchOperation { closeModel(); status.text = "Модель выгружена" } }
         removeButton = button("Удалить",second){
-            android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};status.text="Копия удалена" } }.show()
+            android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};modelPrefs.edit().putBoolean("imported",false).apply();status.text="Копия удалена" } }.show()
         }.also { it.contentDescription = "Удалить локальную копию GGUF" }
+        if(hasBundle()) {
+            val bundleRow = row(panel)
+            button("Встроенная Qwen3.5 2B",bundleRow){ launchOperation {
+                modelPrefs.edit().putBoolean("imported",false).apply(); load()
+            } }
+        }
         root.addView(panel)
         ui.onImeVisibility = { visible -> panel.visibility = if (visible) View.GONE else View.VISIBLE }
         menuButton.setOnClickListener {
@@ -116,7 +129,7 @@ class ChatActivity : Activity() {
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
                         1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
-                        2 -> { val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show(); true }
+                        2 -> { val msg = listOf("GenieX-LICENSE","Qwen3.5-2B-NOTICE","Qwen3.5-2B-APACHE-2.0").joinToString("\n\n"){name -> assets.open("licenses/"+name).bufferedReader().use{it.readText()}}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("Лицензии").setMessage(msg).setPositiveButton("ОК",null).show(); true }
                         3 -> { if(latestProof.isNotBlank()) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,latestProof),"Отчёт")); else Toast.makeText(this@ChatActivity,"Нет выполненного теста",Toast.LENGTH_SHORT).show(); true }
                         4 -> { if(active == null) startActivity(Intent(this@ChatActivity, com.neurofusion.ai.cloud.CloudActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
                         else -> false
@@ -138,16 +151,17 @@ class ChatActivity : Activity() {
         setContentView(root)
         root.requestApplyInsets()
         refresh()
+        if (hasBundle() || modelFile.isFile) launchOperation { load() }
     }
     private fun refresh() {
         val idle = active == null
         backendPicker.isEnabled=idle && model==null
         importButton.isEnabled=idle
-        loadButton.isEnabled=idle && modelFile.exists() && model==null
+        loadButton.isEnabled=idle && (modelFile.exists() || hasBundle()) && model==null
         unloadButton.isEnabled=idle && model!=null
         removeButton.isEnabled=idle && modelFile.exists()
         sendButton.isEnabled=idle && model!=null
-        stopButton.isEnabled=!idle && generation && !stopping
+        stopButton.isEnabled=!idle && (generation || preparingBundle) && !stopping
     }
     private fun launchOperation(isGeneration:Boolean=false, block:suspend ()->Unit){
         if(active!=null || closing) return
@@ -197,16 +211,39 @@ class ChatActivity : Activity() {
                 check(temp.renameTo(modelFile)){"Не удалось сохранить модель"}
             } finally { temp.delete() }
         }
+        modelPrefs.edit().putBoolean("imported",true).apply()
         status.text="GGUF импортирован. Нажмите «Загрузить»."
     }
     private suspend fun load(){
         val request=selectedRoute
         status.text="Загрузка: "+request+" (явный маршрут, без авто-fallback)"
-        require(modelFile.isFile)
         require(thermal<3){"Телефон перегрет"}
         closeModel()
+        val chosen = selectedModelFile()
+        if (!useImported() && hasBundle()) {
+            val descriptor = bundledPrimary()
+            preparingBundle=true; refresh()
+            try {
+                status.text="Подготовка встроенной модели…"
+                withContext(Dispatchers.IO) {
+                    val ctx=currentCoroutineContext()
+                    var last=-1
+                    BundledModels.install(descriptor,chosen,{ assets.open(descriptor.asset) },
+                        { filesDir.usableSpace },
+                        { ctx.ensureActive(); check(thermal<3){"Телефон перегрет. Повторите загрузку после охлаждения."} },
+                        { copied ->
+                            val percent=(copied*100/descriptor.bytes).toInt()
+                            if(percent != last) {
+                                last=percent
+                                runOnUiThread { if(!closing && preparingBundle) status.text="Подготовка встроенной модели: $percent%" }
+                            }
+                        })
+                }
+            } finally { preparingBundle=false; refresh() }
+        }
+        require(chosen.isFile){"Встроенная модель отсутствует в этой тестовой сборке. Импортируйте GGUF."}
         val mi=ActivityManager.MemoryInfo(); getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
-        require(!mi.lowMemory && LocalPolicy.canLoad(modelFile.length(), mi.availMem)){"Недостаточно свободной ОЗУ: ${mi.availMem/1048576} МБ. Выберите меньшую GGUF (например 0.6–2B Q4)."}
+        require(!mi.lowMemory && LocalPolicy.canLoad(chosen.length(), mi.availMem)){"Недостаточно свободной ОЗУ: ${mi.availMem/1048576} МБ. Выберите меньшую GGUF (например 0.6–2B Q4)."}
         var candidate:LlmWrapper?=null
         try{
             withContext(Dispatchers.IO){
@@ -214,7 +251,7 @@ class ChatActivity : Activity() {
                 GenieXSdk.getInstance().init(applicationContext)
                 val threads=Runtime.getRuntime().availableProcessors().coerceIn(1,6)
                 candidate=LlmWrapper.builder().llmCreateInput(LlmCreateInput(
-                    model_path=modelFile.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
+                    model_path=chosen.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
                     runtime_id="llama_cpp",compute_unit=LocalPolicy.route(request))).build().getOrThrow()
             }
             model=checkNotNull(candidate);candidate=null;modelRoute=request
@@ -279,6 +316,7 @@ class ChatActivity : Activity() {
         } finally {monitor.cancelAndJoin();stopJob?.join();stopJob=null}
     }
     private fun requestStop(){
+        if (preparingBundle) { active?.cancel(); status.text="Подготовка отменена. Нажмите «Загрузить» для повторной попытки."; return }
         val engine=model?:return
         if(!generation || stopping) return
         stopping=true;if(!closing){status.text="Остановка…";refresh()}

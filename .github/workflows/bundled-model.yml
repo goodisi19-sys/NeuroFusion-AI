@@ -1,0 +1,68 @@
+name: Bundled offline model (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android packages
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          [[ -x "$SDKMANAGER" ]]
+          "$SDKMANAGER" --version
+          (set +o pipefail; yes | "$SDKMANAGER" --licenses)
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "ndk;27.0.12077973" "ndk;29.0.14206865" "cmake;3.22.1"
+      - uses: actions/cache@v4
+        id: opencl-runtime
+        with:
+          path: |
+            app/libs/geniex-android-opencl-v0.10.0.aar
+            app/libs/opencl-SHA256SUMS
+          key: geniex-opencl-071f609-${{ hashFiles('scripts/patch-opencl-proof.py','scripts/build-opencl-runtime.sh') }}
+      - name: Build pinned GPU runtime without QAIRT or HTP
+        if: steps.opencl-runtime.outputs.cache-hit != 'true'
+        run: bash scripts/build-opencl-runtime.sh
+      - name: Verify experimental runtime and proof symbols
+        run: |
+          sha256sum -c app/libs/opencl-SHA256SUMS
+          unzip -Z1 app/libs/geniex-android-opencl-v0.10.0.aar > runtime-entries.txt
+          grep -q 'jni/arm64-v8a/libggml-opencl.so' runtime-entries.txt
+          if grep -Ei 'jni/.*(libQnn|libgeniex_plugin_qairt|libggml-htp|libggml-hexagon|libadsprpc|libcdsprpc|libOpenCL\.so)' runtime-entries.txt; then echo 'Forbidden vendor libraries'; exit 1; fi
+          unzip -p app/libs/geniex-android-opencl-v0.10.0.aar jni/arm64-v8a/libggml-opencl.so > /tmp/ggml-opencl.so
+          unzip -p app/libs/geniex-android-opencl-v0.10.0.aar jni/arm64-v8a/libggml-base.so > /tmp/ggml-base.so
+          readelf --dyn-syms --wide /tmp/ggml-opencl.so | grep nf_opencl_gpu_
+          readelf --dyn-syms --wide /tmp/ggml-base.so | grep nf_sched_opencl_splits
+      - name: Fetch one pinned licensed GGUF
+        run: |
+          mkdir -p app/src/main/assets/models
+          file=app/src/main/assets/models/Qwen3.5-2B-Q4_0.gguf
+          curl --retry 3 --fail --location --silent --show-error https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_0.gguf -o "$file.part"
+          test "$(stat -c %s "$file.part")" = 1214873856
+          echo "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1  $file.part" | sha256sum -c -
+          mv "$file.part" "$file"
+      - name: Build and unit test
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify packaged model and APK size
+        run: python3 scripts/verify-bundled-apk.py app/build/outputs/apk/debug/app-debug.apk
+      - name: APK digest
+        run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: neurofusion-bundled-offline-arm64
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/SHA256SUMS

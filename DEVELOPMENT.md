@@ -49,3 +49,6 @@ Android SDK 37; QTI SM8750; 8 CPU; RAM 11,661,385,728 B; initially available 3,6
 
 ## Integration: manual free OpenRouter
 - Separate cloud adapter CI #30 passed; merged strict opt-in cloud screen, key vault, quota policy and tests. Local inference UI never routes automatically. Android manifest now allows INTERNET and ACCESS_NETWORK_STATE for the explicit cloud screen; cleartext disabled. Real API credentials/network inference have not been tested. Source-built OpenCL and benchmark suite remain unchanged.
+
+## Bundled model integration
+- Confirmed loader branch CI #36: registry, verified copy and cancellation, atomic installation, optional imported-model selection. Integrated auto-load selects shipped Qwen3.5-2B GGUF if present; otherwise preserves imported file and never claims a lean test build has bundled weights. CPU/GPU route selection preserved without NPU claim. Manual bundled-model workflow uses same OpenCL source and proof verification as lean CI. No gigabyte weights in normal CI. Physical install, generation, packaging and model quality must be verified separately.
