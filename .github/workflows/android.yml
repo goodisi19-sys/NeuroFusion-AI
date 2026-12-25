@@ -25,13 +25,20 @@ jobs:
           "$SDKMANAGER" --version
           (set +o pipefail; yes | "$SDKMANAGER" --licenses)
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "ndk;27.0.12077973" "cmake;3.22.1"
+      - name: Fetch pinned CPU runtime
+        run: |
+          mkdir -p app/libs
+          curl --retry 3 --fail --location --silent --show-error https://github.com/qualcomm/GenieX/releases/download/v0.10.0/geniex-android-aar-cpu-v0.10.0.aar -o app/libs/geniex-android-aar-cpu-v0.10.0.aar
+          echo "7b3ac1b8c49a0eec409492dc799ed1b75069d72e41311833349167ca84c71af3  app/libs/geniex-android-aar-cpu-v0.10.0.aar" | sha256sum -c -
+          unzip -Z1 app/libs/geniex-android-aar-cpu-v0.10.0.aar > runtime-entries.txt
+          if grep -E 'jni/.*(libQnn|libgeniex_plugin_qairt|libggml-htp|libggml-opencl)' runtime-entries.txt; then echo 'Non-CPU runtime found'; exit 1; fi
       - name: Build and unit test
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: APK digest
         run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: neurofusion-diagnostic-arm64
+          name: neurofusion-local-cpu-arm64
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/SHA256SUMS

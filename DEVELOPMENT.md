@@ -20,3 +20,9 @@ Setup succeeded, Android packages installation failed. Job log endpoint returned
 
 ## CI run #2
 Android SDK setup and Java compile succeeded; CPU unit test task completed. Native compilation failed: NNAPI header belongs under android/NeuralNetworks.h, fixed include. APK not yet delivered.
+
+## 0.2-local-cpu — feature/local-inference
+- Diagnostic build 0.1 preserved on main. New branch uses official [GenieX CPU-only AAR v0.10.0](https://github.com/qualcomm/GenieX/releases/tag/v0.10.0), sha256 pinned from official release sidecar: 7b3ac1b8c49a0eec409492dc799ed1b75069d72e41311833349167ca84c71af3. API verified from tag [LlmWrapper](https://github.com/qualcomm/GenieX/blob/v0.10.0/bindings/android/app/src/main/java/com/geniex/sdk/LlmWrapper.kt). Maven full AAR contains QAIRT proprietary runtime, deferred pending terms. CPU-only build has BSD GenieX/llama.cpp and notices bundled; no unsupported claim of hardware acceleration.
+- SAF import app-private GGUF file, validates magic, atomic rename, bounded copy, reserves disk space; no model download/network permission, CPU explicit. Model chosen by user; no model weights distributed.
+- Model create/reset/stream/cancel/close using SDK. TTFT and tokens/sec from SDK profile, sampled PSS, thermal state, short history, cap response 512 tokens. Diagnostic remains accessible. Screen and lifecycle acceptance on physical device pending.
+- CPU policy unit tests and ARM64 compile via Actions; statuses separate, APK not promised until CI success. No cloud API wired.

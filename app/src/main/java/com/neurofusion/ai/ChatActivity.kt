@@ -1,0 +1,214 @@
+package com.neurofusion.ai
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Debug
+import android.os.PowerManager
+import android.os.SystemClock
+import android.widget.*
+import android.view.View
+import com.geniex.sdk.GenieXSdk
+import com.geniex.sdk.LlmWrapper
+import com.geniex.sdk.bean.ChatMessage
+import com.geniex.sdk.bean.GenerationConfig
+import com.geniex.sdk.bean.LlmCreateInput
+import com.geniex.sdk.bean.LlmStreamResult
+import com.geniex.sdk.bean.ModelConfig
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.collect
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicLong
+
+class ChatActivity : Activity() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var active: Job? = null
+    private var stopJob: Job? = null
+    private var model: LlmWrapper? = null
+    private var generation = false
+    private var stopping = false
+    private var closing = false
+    private val history = ArrayList<ChatMessage>()
+    private lateinit var importButton: Button
+    private lateinit var loadButton: Button
+    private lateinit var unloadButton: Button
+    private lateinit var removeButton: Button
+    private lateinit var sendButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var output: TextView
+    private lateinit var status: TextView
+    private lateinit var prompt: EditText
+    private lateinit var scroll: ScrollView
+    private val modelFile: File get() = File(filesDir, "local-model.gguf")
+    private val thermal: Int get() = getSystemService(PowerManager::class.java).currentThermalStatus
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL; it.setPadding(24,36,24,24) }
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            v.setPadding(24 + insets.systemWindowInsetLeft,36 + insets.systemWindowInsetTop,24 + insets.systemWindowInsetRight,24 + insets.systemWindowInsetBottom)
+            insets
+        }
+        val header = TextView(this).also { it.text = "NeuroFusion AI • локальный чат"; it.textSize = 22f }
+        root.addView(header)
+        status = TextView(this).also { it.text = "CPU • без интернета • выберите GGUF" }; root.addView(status)
+        fun button(text: String, container: LinearLayout, action: () -> Unit): Button =
+            Button(this).also { it.text = text; container.addView(it, LinearLayout.LayoutParams(0,-2,1f)); it.setOnClickListener { action() } }
+        fun row() = LinearLayout(this).also { root.addView(it) }
+        val first = row()
+        importButton = button("Импорт GGUF",first){ pick() }
+        loadButton = button("Загрузить",first){ launchOperation { load() } }
+        val second = row()
+        unloadButton = button("Выгрузить",second){ launchOperation { closeModel(); status.text = "Модель выгружена" } }
+        removeButton = button("Удалить GGUF",second){ android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};status.text="Копия удалена" } }.show() }
+        val third = row()
+        button("Диагностика",third){ if(active == null) startActivity(Intent(this, MainActivity::class.java)) else Toast.makeText(this,"Сначала завершите операцию",Toast.LENGTH_SHORT).show() }
+        button("Лицензии",third){ val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show() }
+        output = TextView(this).also { it.setTextIsSelectable(true);it.textSize=16f }
+        scroll = ScrollView(this).also { it.addView(output); root.addView(it,LinearLayout.LayoutParams(-1,0,1f)) }
+        prompt = EditText(this).also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
+        val actions=row()
+        sendButton=button("Отправить",actions){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();launchOperation(true){generate(text)} } else status.text="Нужна модель, непустой запрос и допустимая температура" }
+        stopButton=button("Стоп",actions){ requestStop() }
+        setContentView(root)
+        refresh()
+    }
+    private fun refresh() {
+        val idle = active == null
+        importButton.isEnabled=idle
+        loadButton.isEnabled=idle && modelFile.exists() && model==null
+        unloadButton.isEnabled=idle && model!=null
+        removeButton.isEnabled=idle && modelFile.exists()
+        sendButton.isEnabled=idle && model!=null
+        stopButton.isEnabled=!idle && generation && !stopping
+    }
+    private fun launchOperation(isGeneration:Boolean=false, block:suspend ()->Unit){
+        if(active!=null || closing) return
+        generation=isGeneration; stopping=false
+        active=scope.launch(start=CoroutineStart.LAZY){
+            try { block() }
+            catch(e:CancellationException){ throw e }
+            catch(e:Throwable){ if(!closing)status.text="Ошибка: "+(e.message?:e.javaClass.simpleName) }
+            finally{ generation=false;stopping=false;active=null;if(!closing)refresh() }
+        }
+        refresh()
+        active?.start()
+    }
+    @Suppress("DEPRECATION")
+    private fun pick(){
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),42)
+    }
+    @Deprecated("Activity API used for compatibility")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==42 && resultCode==RESULT_OK) data?.data?.let{u->launchOperation { importFile(u) }}
+    }
+    private suspend fun importFile(uri: Uri){
+        status.text="Импорт: копирование в закрытое хранилище"
+        closeModel()
+        withContext(Dispatchers.IO){
+            val temp=File.createTempFile("gguf-", ".partial",filesDir)
+            try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    val magic=ByteArray(4)
+                    var got=0
+                    while(got<4){val n=input.read(magic,got,4-got);if(n<0)break;if(n>0)got+=n}
+                    require(got==4 && LocalPolicy.validMagic(magic)){"Файл не является GGUF"}
+                    FileOutputStream(temp).use { out ->
+                        out.write(magic)
+                        val buffer=ByteArray(1024*1024);var total=4L
+                        while(true){
+                            currentCoroutineContext().ensureActive()
+                            val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                            require(total+n<=LocalPolicy.MAX_BYTES && LocalPolicy.canCopy(n.toLong(),filesDir.usableSpace)){"Недостаточно места или файл больше 8 ГБ"}
+                            out.write(buffer,0,n);total+=n
+                        }
+                        require(total>24){"GGUF неполный"}
+                        out.fd.sync()
+                    }
+                } ?: error("Файл недоступен")
+                check(temp.renameTo(modelFile)){"Не удалось сохранить модель"}
+            } finally { temp.delete() }
+        }
+        status.text="GGUF импортирован. Нажмите «Загрузить»."
+    }
+    private suspend fun load(){
+        status.text="Загрузка CPU-модели…"
+        require(modelFile.isFile)
+        require(thermal<3){"Телефон перегрет"}
+        closeModel()
+        var candidate:LlmWrapper?=null
+        try{
+            withContext(Dispatchers.IO){
+                GenieXSdk.getInstance().init(applicationContext)
+                val threads=Runtime.getRuntime().availableProcessors().coerceIn(1,6)
+                candidate=LlmWrapper.builder().llmCreateInput(LlmCreateInput(
+                    model_path=modelFile.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=0),
+                    runtime_id="llama_cpp",compute_unit=LocalPolicy.route())).build().getOrThrow()
+            }
+            model=checkNotNull(candidate);candidate=null
+            history.clear();status.text="CPU • модель загружена • контекст 2048"; output.text=""
+        } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
+    }
+    private suspend fun closeModel(){
+        val old=model;model=null;history.clear()
+        if(old!=null) withContext(NonCancellable+Dispatchers.IO){old.close()}
+    }
+    private suspend fun generate(text:String)=coroutineScope {
+        val engine=checkNotNull(model)
+        require(thermal<3){"Высокая температура"}
+        status.text="CPU • генерация…"
+        output.append("\nВы: "+text+"\nИИ: ")
+        val answer=StringBuilder()
+        val pss=AtomicLong(Debug.getPss())
+        val monitor=launch(Dispatchers.IO){
+            while(isActive){pss.accumulateAndGet(Debug.getPss()) { a,b -> maxOf(a,b) };delay(250)}
+        }
+        var completed=false
+        var first:Long?=null
+        val started=SystemClock.elapsedRealtime()
+        try {
+            check(engine.reset()==0){"Не удалось сбросить контекст"}
+            val recent=history.takeLast(4).toMutableList()
+            while(recent.sumOf{it.content.length}>1800 && recent.size>=2){recent.removeAt(0);recent.removeAt(0)}
+            val messages=(recent+ChatMessage("user",text)).toTypedArray()
+            val template=engine.applyChatTemplate(messages,null,false).getOrThrow()
+            engine.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=LocalPolicy.MAX_OUTPUT))
+                .buffer(Channel.UNLIMITED).collect{ event ->
+                    when(event){
+                        is LlmStreamResult.Token -> {
+                            if(first==null) first=SystemClock.elapsedRealtime()-started
+                            answer.append(event.text);output.append(event.text);scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+                            if(thermal>=3 && !stopping) requestStop()
+                        }
+                        is LlmStreamResult.Error -> throw event.throwable
+                        is LlmStreamResult.Completed -> {
+                            completed=true
+                            val p=event.profile
+                            status.text=String.format(java.util.Locale.US,"CPU • SDK TTFT %.1f мс • %.2f ток/с • %d токенов • PSS пик (опрос) %.1f МБ • thermal %d • %s",p.ttftMs,p.decodingSpeed,p.generatedTokens,pss.get()/1024.0,thermal,p.stopReason)
+                        }
+                    }
+                }
+            if(completed && !stopping && answer.isNotBlank()){
+                history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
+                while(history.size>4){history.removeAt(0);history.removeAt(0)}
+            }
+            if(!completed)status.text="Поток завершён без профиля. Первый фрагмент: "+(first?.toString()?:"нет")
+        } finally {monitor.cancelAndJoin();stopJob?.join();stopJob=null}
+    }
+    private fun requestStop(){
+        val engine=model?:return
+        if(!generation || stopping) return
+        stopping=true;if(!closing){status.text="Остановка…";refresh()}
+        stopJob=scope.launch { engine.stopStream().onFailure{if(!closing)status.text="Ошибка остановки: "+it.message} }
+    }
+    override fun onDestroy(){
+        closing=true
+        val task=active
+        if(generation)requestStop() else task?.cancel()
+        scope.launch { task?.join();closeModel();scope.cancel() }
+        super.onDestroy()
+    }
+}

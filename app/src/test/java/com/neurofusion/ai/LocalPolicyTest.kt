@@ -1,0 +1,22 @@
+package com.neurofusion.ai
+import org.junit.Test
+import org.junit.Assert.*
+class LocalPolicyTest {
+ @Test fun offlineRouteAndLifecycle() {
+  assertEquals("cpu", LocalPolicy.route())
+  assertFalse(LocalPolicy.canGenerate(false,false,4,0))
+  assertFalse(LocalPolicy.canGenerate(true,true,4,0))
+  assertFalse(LocalPolicy.canGenerate(true,false,0,0))
+  assertFalse(LocalPolicy.canGenerate(true,false,4,3))
+  assertTrue(LocalPolicy.canGenerate(true,false,4,2))
+ }
+ @Test fun storageAndMagic() {
+   assertTrue(LocalPolicy.validMagic(byteArrayOf(71,71,85,70)))
+   assertFalse(LocalPolicy.validMagic(byteArrayOf(80,75,3,4)))
+   assertFalse(LocalPolicy.validMagic(byteArrayOf(71)))
+   assertFalse(LocalPolicy.canCopy(-1,Long.MAX_VALUE))
+   assertFalse(LocalPolicy.canCopy(1,LocalPolicy.RESERVE_BYTES))
+   assertTrue(LocalPolicy.canCopy(1,LocalPolicy.RESERVE_BYTES+1))
+   assertFalse(LocalPolicy.canCopy(LocalPolicy.MAX_BYTES+1,Long.MAX_VALUE))
+ }
+}
