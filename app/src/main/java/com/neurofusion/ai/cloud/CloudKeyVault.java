@@ -35,6 +35,8 @@ public final class CloudKeyVault {
         return kg.generateKey();
     }
     public boolean hasKey(){return prefs.contains("ciphertext") && prefs.contains("iv") && prefs.contains("account");}
+    /** Non-secret local identifier, regenerated for each stored credential; never sent to provider. */
+    public String accountRef(){return hasKey()?prefs.getString("account",null):null;}
     public void save(String value) throws Exception {
         if(!OpenRouterClient.validApiKey(value))throw new IllegalArgumentException("Invalid key");
         synchronized(LOCK) {

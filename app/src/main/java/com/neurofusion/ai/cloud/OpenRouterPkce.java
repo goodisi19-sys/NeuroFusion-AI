@@ -24,12 +24,12 @@ import org.json.JSONObject;
 
 /** Single-use OAuth PKCE session. Only an explicit user action can create one.
  * No prompts, API keys, passwords, codes, verifier or state in logs or persistence.
- * Callback is documented localhost URI; listener exclusively IPv4 loopback.
+ * Callback is documented numeric IPv4 loopback URI; no DNS/IPv6 ambiguity. Optional documented headless code flow.
  */
 public final class OpenRouterPkce implements AutoCloseable {
     static final String AUTH="https://openrouter.ai/auth";
     static final String EXCHANGE="https://openrouter.ai/api/v1/auth/keys";
-    static final int TIMEOUT_MS=180_000;
+    static final int TIMEOUT_MS=600_000;
     private static final int MAX_REQUEST=8192, MAX_ATTEMPTS=20;
     public enum Code { OK, CANCELLED, EXPIRED, INVALID_CALLBACK, EXCHANGE_FAILED, IO_ERROR, OFFLINE }
     public interface Exchange {
@@ -43,6 +43,7 @@ public final class OpenRouterPkce implements AutoCloseable {
         public String key(){return key;}
     }
     private final ServerSocket listener;
+    private final boolean headless;
     private final String state;
     private String verifier;
     private final String challenge;
@@ -51,20 +52,25 @@ public final class OpenRouterPkce implements AutoCloseable {
     private final OpenRouterClient.Abort abort=new OpenRouterClient.Abort();
     private volatile Socket active;
 
-    public OpenRouterPkce() throws IOException {this(new SecureRandom(),TIMEOUT_MS);}
-    OpenRouterPkce(SecureRandom random,int timeoutMs) throws IOException {
+    public OpenRouterPkce() throws IOException {this(new SecureRandom(),TIMEOUT_MS,false);}
+    public static OpenRouterPkce headless() throws IOException {return new OpenRouterPkce(new SecureRandom(),TIMEOUT_MS,true);}
+    OpenRouterPkce(SecureRandom random,int timeoutMs) throws IOException {this(random,timeoutMs,false);}
+    OpenRouterPkce(SecureRandom random,int timeoutMs,boolean headless) throws IOException {
+        this.headless=headless;
         state=randomToken(random);verifier=randomToken(random);challenge=challenge(verifier);
         deadlineNanos=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        if(headless){listener=null;return;}
         listener=new ServerSocket();
         try {listener.setReuseAddress(false);listener.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}),0),4);}
         catch(IOException e){listener.close();throw e;}
     }
-    public int port(){return listener.getLocalPort();}
+    public int port(){return listener==null?-1:listener.getLocalPort();}
     public String authorizationUrl() {
-        // State is explicitly supported by provider; no verifier/key in URL.
-        return AUTH+"?callback_url="+encode("http://localhost:"+port()+"/callback")+
-            "&code_challenge="+challenge+"&code_challenge_method=S256"+
-            "&state="+state+"&key_label="+encode("NeuroFusion AI")+"&expiration=30-days";
+        // Official /auth flow: state is echoed on callbacks; headless mode omits callback_url.
+        String common="code_challenge="+challenge+"&code_challenge_method=S256"+
+            "&key_label="+encode("NeuroFusion AI")+"&expiration=30-days";
+        if(headless)return AUTH+"?"+common;
+        return AUTH+"?callback_url="+encode("http://127.0.0.1:"+port()+"/callback")+"&state="+state+"&"+common;
     }
     static String randomToken(SecureRandom random){
         byte[] raw=new byte[32];random.nextBytes(raw);return Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
@@ -85,6 +91,7 @@ public final class OpenRouterPkce implements AutoCloseable {
      * session until bounded attempt count; valid callback consumes listener before exchange.
      */
     public Result await(Exchange exchange,Online network) {
+        if(headless)return result(Code.INVALID_CALLBACK);
         if(!started.compareAndSet(false,true))return result(Code.CANCELLED);
         try {
             if(closed.get())return result(Code.CANCELLED);
@@ -101,7 +108,8 @@ public final class OpenRouterPkce implements AutoCloseable {
                     try {
                         String request=readHeaders(socket.getInputStream(),deadlineNanos);
                         code=parseCallback(request,port(),state);
-                        reply(socket.getOutputStream(),code!=null);
+                        // A browser may close after navigation; valid state/code still remains valid.
+                        try{reply(socket.getOutputStream(),code!=null);}catch(IOException ignored){}
                     }catch(Exception ignored){code=null;}
                     finally{active=null;}
                 }catch(SocketTimeoutException e){
@@ -110,24 +118,38 @@ public final class OpenRouterPkce implements AutoCloseable {
             }
             if(code==null)return result(Code.INVALID_CALLBACK);
             listener.close(); // no additional code after first valid callback
-            if(closed.get() || abort.cancelled())return result(Code.CANCELLED);
-            if(remainingMs()<=0)return result(Code.EXPIRED);
-            if(!online(network))return result(Code.OFFLINE);
-            String payload=new JSONObject().put("code",code).put("code_verifier",verifier)
-                    .put("code_challenge_method","S256").toString();
-            String key;
-            try{key=exchange.exchange(payload,abort);}catch(Exception e){return result(closed.get()?Code.CANCELLED:Code.EXCHANGE_FAILED);}
-            if(closed.get() || abort.cancelled())return result(Code.CANCELLED);
-            if(!OpenRouterClient.validApiKey(key))return result(Code.EXCHANGE_FAILED);
-            return new Result(Code.OK,key);
+            return exchangeCode(code,exchange,network);
         }catch(Exception e){return result(closed.get()?Code.CANCELLED:Code.IO_ERROR);}
         finally{close();}
+    }
+    /** Official no-callback backup: user explicitly pastes a single-use code into this very PKCE session.
+     * Provider does not return state in headless mode; verifier remains private and bound to the code challenge.
+     */
+    public Result exchangeHeadless(String code,Exchange exchange,Online network) {
+        if(!headless||!validCode(code))return result(Code.INVALID_CALLBACK);
+        if(!started.compareAndSet(false,true))return result(Code.CANCELLED);
+        try{return exchangeCode(code,exchange,network);}
+        catch(Exception e){return result(closed.get()?Code.CANCELLED:Code.IO_ERROR);}
+        finally{close();}
+    }
+    private static boolean validCode(String code){return code!=null&&code.matches("[-A-Za-z0-9._~+/=]{1,2048}");}
+    private Result exchangeCode(String code,Exchange exchange,Online network)throws Exception {
+        if(closed.get()||abort.cancelled())return result(Code.CANCELLED);
+        if(remainingMs()<=0)return result(Code.EXPIRED);
+        if(!online(network))return result(Code.OFFLINE);
+        String payload=new JSONObject().put("code",code).put("code_verifier",verifier)
+            .put("code_challenge_method","S256").toString();
+        String key;
+        try{key=exchange.exchange(payload,abort);}catch(Exception e){return result(closed.get()?Code.CANCELLED:Code.EXCHANGE_FAILED);}
+        if(closed.get()||abort.cancelled())return result(Code.CANCELLED);
+        if(!OpenRouterClient.validApiKey(key))return result(Code.EXCHANGE_FAILED);
+        return new Result(Code.OK,key);
     }
     private static Result result(Code c){return new Result(c,null);}
     @Override public void close(){
         if(closed.compareAndSet(false,true)){
             abort.cancel();
-            try{listener.close();}catch(IOException ignored){}
+            if(listener!=null)try{listener.close();}catch(IOException ignored){}
             Socket s=active;if(s!=null)try{s.close();}catch(IOException ignored){}
             verifier=null;
         }
@@ -161,7 +183,7 @@ public final class OpenRouterPkce implements AutoCloseable {
                 if(name.equalsIgnoreCase("transfer-encoding") ||
                     (name.equalsIgnoreCase("content-length") && !"0".equals(value)))return null;
             }
-            if(!("localhost:"+port).equalsIgnoreCase(host))return null;
+            if(!("127.0.0.1:"+port).equals(host))return null;
             URI target=URI.create(first[1]);
             if(target.isAbsolute() || target.getRawAuthority()!=null || !"/callback".equals(target.getRawPath()) || target.getRawFragment()!=null)return null;
             Map<String,String> params=new HashMap<>();

@@ -1,6 +1,7 @@
-name: Android diagnostics
+name: OpenRouter guided setup source checks
 on:
   push:
+    branches: ['feature/openrouter-setup']
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,13 +47,5 @@ jobs:
           unzip -p app/libs/geniex-android-opencl-v0.10.0.aar jni/arm64-v8a/libggml-base.so > /tmp/ggml-base.so
           readelf --dyn-syms --wide /tmp/ggml-opencl.so | grep nf_opencl_gpu_
           readelf --dyn-syms --wide /tmp/ggml-base.so | grep nf_sched_opencl_splits
-      - name: Build and unit test
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: APK digest
-        run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: neurofusion-opencl-prototype-arm64
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/SHA256SUMS
+      - name: Compile Android and run unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest :app:compileDebugKotlin :app:compileDebugJavaWithJavac

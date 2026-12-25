@@ -216,6 +216,31 @@ public final class OpenRouterClient {
         return remaining;
     }
 
+    /** Setup-only key metadata probe. Reuses all strict quota/no-BYOK and ledger gates.
+     * No inference, prompt, or lasting send authorization. send() still rechecks its own fresh evidence.
+     */
+    public Result<Integer> verifyFreeAccount(String apiKey,String accountRef,boolean metadataConsent,boolean noByokConfirmed) {
+        Code pre=startGate(metadataConsent);if(pre!=Code.OK)return Result.fail(pre);
+        if(!validApiKey(apiKey)||accountRef==null||accountRef.isEmpty())return Result.fail(Code.NO_KEY);
+        if(!noByokConfirmed)return Result.fail(Code.FREE_ACCOUNT_UNVERIFIED);
+        Abort abort=begin();if(abort==null)return Result.fail(Code.BUSY);
+        try {
+            if(!metadataAllowed(abort))return Result.fail(abort.cancelled()?Code.CANCELLED:Code.LIMIT);
+            Response res=transport.execute("GET",KEY,apiKey,null,abort);
+            if(abort.cancelled())return Result.fail(Code.CANCELLED);
+            Code status=http(res);if(status!=Code.OK){record(status,res.retryAfterMs);return Result.fail(status);}
+            int remaining=parseQuota(res.body);
+            if(remaining==-2)return Result.fail(Code.FREE_ACCOUNT_UNVERIFIED);
+            if(remaining<0)return Result.fail(Code.QUOTA_UNKNOWN);
+            if(remaining==0)return Result.fail(Code.QUOTA_EMPTY);
+            synchronized(this){if(!enabled||abort.cancelled())return Result.fail(Code.CANCELLED);}
+            return Result.ok(remaining);
+        }catch(IOException|JSONException|RuntimeException e){
+            if(abort.cancelled())return Result.fail(Code.CANCELLED);
+            ledger.cooldown(60_000);return Result.fail(Code.NETWORK_ERROR);
+        }finally{end(abort);}
+    }
+
     static String body(ZeroCostPolicy.AuthorizedRequest request) throws JSONException {
         if(request.provider!=ZeroCostPolicy.Provider.OPENROUTER || !CHAT.equals(request.endpoint) ||
                 !exactFree(request.model) || request.allowFallback || request.allowTools)

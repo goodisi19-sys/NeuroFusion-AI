@@ -91,6 +91,40 @@ public final class OpenRouterClientTest {
         assertEquals(0,transport.endpoints.size());
     }
 
+    @Test public void setupVerifyHasOwnConsentAndDoesNotAuthorizePrompt()throws Exception {
+        transport.quota=quota(2,true,false);
+        assertEquals(OpenRouterClient.Code.OFFLINE,client.verifyFreeAccount(KEY,ACCOUNT,true,true).code);
+        client.setEnabled(true,true);
+        assertEquals(OpenRouterClient.Code.NO_CONSENT,client.verifyFreeAccount(KEY,ACCOUNT,false,true).code);
+        assertEquals(OpenRouterClient.Code.FREE_ACCOUNT_UNVERIFIED,client.verifyFreeAccount(KEY,ACCOUNT,true,false).code);
+        assertEquals(OpenRouterClient.Code.NO_KEY,client.verifyFreeAccount("bad",ACCOUNT,true,true).code);
+        assertEquals(0,transport.endpoints.size());
+        OpenRouterClient.Result<Integer> result=client.verifyFreeAccount(KEY,ACCOUNT,true,true);
+        assertEquals(OpenRouterClient.Code.OK,result.code);assertEquals(Integer.valueOf(2),result.value);
+        assertEquals(java.util.Collections.singletonList("GET "+OpenRouterClient.KEY),transport.endpoints);
+        assertEquals(0,ledger.attempts);
+        assertEquals(OpenRouterClient.Code.NO_CONSENT,client.send(FREE,"secret",KEY,ACCOUNT,false,true).code);
+        assertEquals(OpenRouterClient.Code.CATALOG_STALE,send().code);
+        assertEquals(1,transport.endpoints.size());
+        transport.catalog=catalog(model(FREE,"0",true,false,true));transport.answer=answer(FREE,"0",false);
+        assertEquals(OpenRouterClient.Code.OK,client.refreshCatalog(true).code);
+        assertEquals(OpenRouterClient.Code.OK,send().code);
+        assertEquals("GET "+OpenRouterClient.KEY,transport.endpoints.get(2)); // checked again before send
+        assertEquals("POST "+OpenRouterClient.CHAT,transport.endpoints.get(3));
+    }
+    @Test public void setupFreePolicyNeverRelaxesQuotaOrByok()throws Exception {
+        client.setEnabled(true,true);
+        transport.quota=quota(0,true,false);
+        assertEquals(OpenRouterClient.Code.QUOTA_EMPTY,client.verifyFreeAccount(KEY,ACCOUNT,true,true).code);
+        transport.quota=quota(5,true,true);
+        assertEquals(OpenRouterClient.Code.FREE_ACCOUNT_UNVERIFIED,client.verifyFreeAccount(KEY,ACCOUNT,true,true).code);
+        transport.quota="{\"data\":{\"is_free_tier\":true,\"byok_usage\":0}}";
+        assertEquals(OpenRouterClient.Code.QUOTA_UNKNOWN,client.verifyFreeAccount(KEY,ACCOUNT,true,true).code);
+        ledger.denied=true;
+        assertEquals(OpenRouterClient.Code.LIMIT,client.verifyFreeAccount(KEY,ACCOUNT,true,true).code);
+        assertEquals(3,transport.endpoints.size());assertEquals(0,ledger.attempts);
+    }
+
     @Test public void onlyExactFreeModelsWithVerifiedPricingAndText() throws Exception {
         JSONObject strange=model("example/strange:free","0",true,false,true);
         strange.getJSONObject("pricing").put("input_cache_write","0.1");

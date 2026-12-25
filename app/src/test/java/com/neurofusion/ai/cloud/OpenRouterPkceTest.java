@@ -27,7 +27,7 @@ public final class OpenRouterPkceTest {
         return p;
     }
     private static String req(int port,String target){
-        return "GET "+target+" HTTP/1.1\r\nHost: localhost:"+port+"\r\nConnection: close\r\n\r\n";
+        return "GET "+target+" HTTP/1.1\r\nHost: 127.0.0.1:"+port+"\r\nConnection: close\r\n\r\n";
     }
     private static String send(int port,String request)throws Exception{
         try(Socket s=new Socket(InetAddress.getByAddress(new byte[]{127,0,0,1}),port)){
@@ -43,7 +43,7 @@ public final class OpenRouterPkceTest {
         try(OpenRouterPkce a=new OpenRouterPkce();OpenRouterPkce b=new OpenRouterPkce()){
             URI url=URI.create(a.authorizationUrl());Map<String,String> p=params(a.authorizationUrl());
             assertEquals("https",url.getScheme());assertEquals("openrouter.ai",url.getHost());assertEquals("/auth",url.getPath());
-            assertEquals("http://localhost:"+a.port()+"/callback",p.get("callback_url"));
+            assertEquals("http://127.0.0.1:"+a.port()+"/callback",p.get("callback_url"));
             assertEquals("S256",p.get("code_challenge_method"));assertEquals(43,p.get("state").length());
             assertNotEquals(p.get("state"),params(b.authorizationUrl()).get("state"));
             assertNotEquals(p.get("code_challenge"),params(b.authorizationUrl()).get("code_challenge"));
@@ -58,7 +58,7 @@ public final class OpenRouterPkceTest {
                 "/wrong?code=one&state=abc","/callback?code=%0A&state=abc","/callback?error=denied&state=abc"}){
             assertNull(query,OpenRouterPkce.parseCallback(req(port,query),port,state));
         }
-        assertNull(OpenRouterPkce.parseCallback(req(port,"/callback?code=one&state=abc").replace("localhost:","evil:"),port,state));
+        assertNull(OpenRouterPkce.parseCallback(req(port,"/callback?code=one&state=abc").replace("127.0.0.1:","evil:"),port,state));
         assertNull(OpenRouterPkce.parseCallback(req(port,"/callback?code=one&state=abc").replace("GET ","POST "),port,state));
         assertNull(OpenRouterPkce.parseCallback(req(port,"/callback?code=one&state=abc").replace("Connection:","Host: localhost:"+port+"\r\nConnection:"),port,state));
     }
@@ -84,6 +84,25 @@ public final class OpenRouterPkceTest {
             assertEquals(OpenRouterPkce.Code.CANCELLED,session.await((j,c)->{fail();return null;},()->true).code);
         }finally{worker.shutdownNow();}
     }
+    @Test public void numericLoopbackRejectsOtherHostAndHeadlessIsOneShot()throws Exception {
+        int port=31415;
+        assertNull(OpenRouterPkce.parseCallback(req(port,"/callback?code=one&state=abc").replace("127.0.0.1:","localhost:"),port,"abc"));
+        try(OpenRouterPkce session=new OpenRouterPkce(new SecureRandom(),5000,true)){
+            Map<String,String> p=params(session.authorizationUrl());
+            assertFalse(p.containsKey("callback_url"));assertFalse(p.containsKey("state"));
+            assertEquals("S256",p.get("code_challenge_method"));assertEquals(-1,session.port());
+            AtomicInteger exchanges=new AtomicInteger();
+            assertEquals(OpenRouterPkce.Code.INVALID_CALLBACK,session.exchangeHeadless("bad\n", (j,a)->{fail();return null;},()->true).code);
+            OpenRouterPkce.Result r=session.exchangeHeadless("one-time-code",(json,abort)->{
+                JSONObject j=new JSONObject(json);assertEquals("one-time-code",j.getString("code"));
+                assertEquals(p.get("code_challenge"),OpenRouterPkce.challenge(j.getString("code_verifier")));
+                exchanges.incrementAndGet();return KEY;
+            },()->true);
+            assertEquals(OpenRouterPkce.Code.OK,r.code);assertEquals(KEY,r.key());assertEquals(1,exchanges.get());
+            assertEquals(OpenRouterPkce.Code.CANCELLED,session.exchangeHeadless("second",(j,a)->{fail();return null;},()->true).code);
+        }
+    }
+
     @Test public void cancelAndOfflineNeverExchange()throws Exception{
         try(OpenRouterPkce session=new OpenRouterPkce(new SecureRandom(),2000)){
             session.close();assertEquals(OpenRouterPkce.Code.CANCELLED,session.await((j,c)->{fail();return null;},()->true).code);
