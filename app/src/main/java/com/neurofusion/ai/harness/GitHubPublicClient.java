@@ -110,6 +110,7 @@ public final class GitHubPublicClient {
         String state=field(obj,"state",10,true);if(!state.equals("open")&&!state.equals("closed"))throw new JSONException("Unknown state");
         Map<String,String> row=new LinkedHashMap<>();row.put("number",Integer.toString(number));row.put("state",state);
         row.put("title",field(obj,"title",300,true));row.put("body",field(obj,"body",4096,false));
+        Object body=obj.opt("body");row.put("body_truncated",Boolean.toString(body instanceof String&&((String)body).length()>4096));
         return row;
     }
     /** Called only by trusted controller after approval; grant AND approval are checked in harness adapter. */
@@ -137,7 +138,8 @@ public final class GitHubPublicClient {
             if(cancellation.get())return Result.error(Code.CANCELLED);
             if(response==null)return Result.error(Code.BAD_RESPONSE);
             if("0".equals(response.remaining)||response.status==403||response.status==429)blockRate();
-            if(response.status==403||response.status==429)return Result.error(Code.RATE_LIMITED);
+            if(response.status==429||response.status==403&&"0".equals(response.remaining))return Result.error(Code.RATE_LIMITED);
+            if(response.status==403)return Result.error(Code.DENIED);
             if(response.status>=300&&response.status<400)return Result.error(Code.REDIRECT_REJECTED);
             if(response.status==404)return Result.error(Code.NOT_FOUND);
             if(response.status!=200)return Result.error(Code.HTTP_ERROR);
@@ -222,10 +224,25 @@ public final class GitHubPublicClient {
         boolean secureConfig(){return !client.followRedirects()&&!client.followSslRedirects()&&!client.retryOnConnectionFailure()&&
             client.cookieJar()==CookieJar.NO_COOKIES&&client.authenticator()==okhttp3.Authenticator.NONE&&
             client.proxyAuthenticator()==okhttp3.Authenticator.NONE&&Proxy.NO_PROXY.equals(client.proxy());}
-        @Override public Response get(URI endpoint,int maxBytes,AtomicBoolean c)throws IOException{
+        static boolean allowedEndpoint(URI endpoint) {
             if(endpoint==null||!"https".equals(endpoint.getScheme())||!"api.github.com".equals(endpoint.getHost())||
-               endpoint.getPort()!=-1||endpoint.getRawUserInfo()!=null||endpoint.getFragment()!=null||
-               !endpoint.getPath().startsWith("/repos/")||maxBytes<=0||maxBytes>MAX_RESPONSE_BYTES)throw new IOException("Denied endpoint");
+               endpoint.getPort()!=-1||endpoint.getRawUserInfo()!=null||endpoint.getFragment()!=null)return false;
+            String p=endpoint.getPath(),q=endpoint.getRawQuery();
+            if(p==null||!p.startsWith("/repos/"))return false;
+            String[] parts=p.substring(7).split("/",3);if(parts.length<2)return false;
+            try{
+                AgentPlan.checked("GITHUB_REPO_METADATA",Collections.singletonMap("repository",parts[0]+"/"+parts[1]));
+                if(parts.length==2)return q==null;
+                if(parts[2].equals("issues"))return q!=null&&q.matches("state=(open|closed|all)&per_page=10");
+                if(parts[2].matches("issues/[1-9][0-9]{0,8}"))return q==null;
+                if(parts[2].startsWith("contents/")&&q!=null&&q.matches("ref=[a-f0-9]{40}")){
+                    AgentPlan.validateGithubPath(parts[2].substring(9));return true;
+                }
+            }catch(IllegalArgumentException invalid){return false;}
+            return false;
+        }
+        @Override public Response get(URI endpoint,int maxBytes,AtomicBoolean c)throws IOException{
+            if(!allowedEndpoint(endpoint)||maxBytes<=0||maxBytes>MAX_RESPONSE_BYTES)throw new IOException("Denied endpoint");
             if(c.get())throw new IOException("Cancelled");
             Request req=new Request.Builder().url(endpoint.toString()).get()
                 .header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version",API_VERSION)
