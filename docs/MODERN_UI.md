@@ -1,0 +1,3 @@
+# NeuroFusion UI
+Presentation-only branch with day/night themes, accessible labels, compact model controls, safe system/IME padding and a custom cyan-indigo neural network adaptive launcher icon with monochrome support. Existing local CPU model lifecycle, import/load/unload/delete, diagnostics, licenses, stop/generation retained. No cloud or NPU claims. APK CI and physical visual review separate.
+Integration: cherry-pick resource and NeuroUi changes; transplant ChatActivity onCreate only while retaining any other branch's new backend controls and actions.
