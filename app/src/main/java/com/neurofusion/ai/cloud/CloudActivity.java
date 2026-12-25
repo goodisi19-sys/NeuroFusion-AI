@@ -25,7 +25,7 @@ public final class CloudActivity extends Activity {
     private CloudKeyVault vault;
     private CheckBox enable,noByok;
     private EditText key,prompt;
-    private Button save,delete,refresh,send,cancel;
+    private Button save,delete,refresh,send,cancel,oauth;
     private Spinner selector;
     private TextView status,answer;
     private List<String> models=Collections.emptyList();
@@ -43,9 +43,10 @@ public final class CloudActivity extends Activity {
         TextView title=new TextView(this);title.setText("OpenRouter • облачный режим");title.setTextSize(22);root.addView(title);
         TextView note=new TextView(this);note.setText("По умолчанию отключён. Только выбранные :free модели с подтверждённым нулевым тарифом. " +
                 "Сервис и его поставщики получают отправленный вами текст; не отправляйте личные данные. Нулевые списания проверяются по ответу, не обещаны заранее.");root.addView(note);
-        enable=new CheckBox(this);enable.setText("Разрешить облако на этом экране");root.addView(enable);
+        enable=new CheckBox(this);enable.setText("Разрешить облако и получение бесплатного каталога на этом экране");root.addView(enable);
         noByok=new CheckBox(this);noByok.setText("Подтверждаю: бесплатный аккаунт OpenRouter, без BYOK (сторонних ключей)");root.addView(noByok);
-        key=new EditText(this);key.setHint("API-ключ вводится только здесь");key.setSingleLine(true);
+        oauth=button(root,"Подключить OpenRouter через браузер",()->startActivity(new android.content.Intent(this,OpenRouterOAuthActivity.class)));
+        key=new EditText(this);key.setHint("Ручной API-ключ (если вход недоступен)");key.setSingleLine(true);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
         key.setSaveEnabled(false);root.addView(key);
@@ -64,19 +65,7 @@ public final class CloudActivity extends Activity {
             catch(Exception e){show("Ошибка удаления ключа");}
             updateControls();
         });
-        refresh=button(root,"Получить каталог бесплатных моделей",()->{
-            if(!enable.isChecked() || !network()) {show("Нет разрешения или сети");return;}
-            runTask(()->{
-                OpenRouterClient.Result<List<String>> r=client.refreshCatalog(true);
-                runOnUiThread(()->{
-                    if(closed)return;
-                    models=r.code==OpenRouterClient.Code.OK && enable.isChecked()?r.value:Collections.emptyList();
-                    updateModels();
-                    show(r.code==OpenRouterClient.Code.OK?"Подтверждены тарифы: "+models.size()+" моделей. Каталог действует 5 мин.":message(r.code));
-                    updateControls();
-                });
-            });
-        });
+        refresh=button(root,"Обновить список бесплатных моделей",this::refreshModels);
         selector=new Spinner(this);selector.setSaveEnabled(false);root.addView(selector);
         prompt=new EditText(this);prompt.setHint("Один запрос (история не передаётся)");prompt.setMaxLines(3);
         prompt.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1600)});prompt.setSaveEnabled(false);root.addView(prompt);
@@ -118,7 +107,7 @@ public final class CloudActivity extends Activity {
             if(v && busy){enable.setChecked(false);return;}
             boolean active=v && network();client.setEnabled(active,network());
             if(!active){models=Collections.emptyList();updateModels();show(v?"Нет доступной сети":"Облако отключено");}
-            else show("Разрешены ручные запросы. Сначала получите каталог.");
+            else {show("Разрешены ручные запросы. Получаем список бесплатных моделей.");refreshModels();}
             updateControls();
         });
         noByok.setOnCheckedChangeListener((buttonView,v)->{if(!v && busy){client.setEnabled(false,false);enable.setChecked(false);}updateControls();});
@@ -136,14 +125,29 @@ public final class CloudActivity extends Activity {
                     cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         }catch(Exception e){return false;}
     }
+    private void refreshModels(){
+            if(!enable.isChecked() || !network()) {show("Нет разрешения или сети");return;}
+            runTask(()->{
+                OpenRouterClient.Result<List<String>> r=client.refreshCatalog(true);
+                runOnUiThread(()->{
+                    if(closed)return;
+                    models=r.code==OpenRouterClient.Code.OK && enable.isChecked()?r.value:Collections.emptyList();
+                    updateModels();
+                    show(r.code==OpenRouterClient.Code.OK?"Подтверждены тарифы: "+models.size()+" моделей. Каталог действует 5 мин.":message(r.code));
+                    updateControls();
+                });
+            });
+    }
     private void updateModels(){
         ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new ArrayList<>(models));
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);selector.setAdapter(a);
+        String chosen=FreeModelSelector.choose(models,null);
+        if(chosen!=null)selector.setSelection(models.indexOf(chosen));
     }
     private void show(String text){status.setText(text);}
     private void updateControls(){
         if(closed)return;
-        save.setEnabled(!busy);delete.setEnabled(!busy && vault.hasKey());key.setEnabled(!busy);
+        oauth.setEnabled(!busy);save.setEnabled(!busy);delete.setEnabled(!busy && vault.hasKey());key.setEnabled(!busy);
         selector.setEnabled(!busy);refresh.setEnabled(!busy && enable.isChecked());
         send.setEnabled(!busy && enable.isChecked() && noByok.isChecked() && !models.isEmpty() && vault.hasKey());
         cancel.setEnabled(busy);
@@ -178,6 +182,9 @@ public final class CloudActivity extends Activity {
             case POLICY_DENIED:return "Запрос не разрешён политикой безопасности.";
             default:return "Ответ сервера не принят. Повтор автоматически не выполняется.";
         }
+    }
+    @Override protected void onResume(){
+        super.onResume();if(status!=null && !busy){show("Облако отключено. Ключ: "+(vault.hasKey()?"сохранён":"отсутствует"));updateControls();}
     }
     @Override protected void onStop(){
         client.setEnabled(false,false);enable.setChecked(false);noByok.setChecked(false);key.setText("");
