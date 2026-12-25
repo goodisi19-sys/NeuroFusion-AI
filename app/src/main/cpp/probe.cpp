@@ -45,3 +45,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_neurofusion_ai_MainActivity_nnapiP
  o<<"}";}
  o<<"],\"note\":\"Explicit single accelerator driver, vendor internal delegation not proven; NNAPI deprecated on Android 15.\"}";return e->NewStringUTF(o.str().c_str());
 }
+
+#include <dlfcn.h>
+#include <cstdint>
+static jlong nf_counter(const char* lib,const char* sym){
+ void* h=dlopen(lib,RTLD_NOW|RTLD_NOLOAD);if(!h)return -1;
+ using getter=uint64_t(*)(); auto fn=reinterpret_cast<getter>(dlsym(h,sym));
+ jlong result=fn?static_cast<jlong>(fn()):-1;dlclose(h);return result;
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_neurofusion_ai_ChatActivity_gpuCounters(JNIEnv* env,jobject){
+ const jlong values[3]={nf_counter("libggml-opencl.so","nf_opencl_gpu_enqueues"),nf_counter("libggml-opencl.so","nf_opencl_gpu_syncs"),nf_counter("libggml-base.so","nf_sched_opencl_splits")};
+ auto a=env->NewLongArray(3);if(a)env->SetLongArrayRegion(a,0,3,values);return a;
+}

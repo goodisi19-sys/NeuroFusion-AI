@@ -10,6 +10,14 @@ class LocalPolicyTest {
   assertFalse(LocalPolicy.canGenerate(true,false,4,3))
   assertTrue(LocalPolicy.canGenerate(true,false,4,2))
  }
+ @Test fun gpuEvidence(){
+  assertEquals("GPUOpenCL",LocalPolicy.route("gpu"))
+  assertThrows(IllegalStateException::class.java){LocalPolicy.route("npu")}
+  assertTrue(LocalPolicy.gpuProof(longArrayOf(3,2,1),longArrayOf(10,4,2)))
+  assertFalse(LocalPolicy.gpuProof(longArrayOf(-1,0,0),longArrayOf(2,2,2)))
+  assertFalse(LocalPolicy.gpuProof(longArrayOf(0,0,0),longArrayOf(2,0,1)))
+  assertFalse(LocalPolicy.gpuProof(longArrayOf(0,0,0),longArrayOf(2,2,0)))
+ }
  @Test fun ramAdmission(){
   val free=3619397632L
   assertTrue(LocalPolicy.canLoad(1210000000L,free))

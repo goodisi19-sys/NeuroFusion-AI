@@ -13,6 +13,7 @@ import android.widget.*
 
 /** Presentation-only primitives; no model, backend or policy dependencies. */
 internal class NeuroUi(private val activity: Activity) {
+    var onImeVisibility: ((Boolean) -> Unit)? = null
     fun dp(value: Int) = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
     private fun color(id: Int) = activity.getColor(id)
     private fun shape(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
@@ -25,6 +26,7 @@ internal class NeuroUi(private val activity: Activity) {
         setPadding(dp(16),dp(12),dp(16),dp(10))
         setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
+                onImeVisibility?.invoke(insets.isVisible(WindowInsets.Type.ime()))
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 v.setPadding(dp(16)+safe.left, dp(12)+safe.top, dp(16)+safe.right, dp(10)+safe.bottom)
             } else {
