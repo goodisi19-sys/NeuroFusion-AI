@@ -89,8 +89,11 @@ exact per-query disclosure, independently verified free price, free account/quot
 hardware safety and exact :free model ID. Learning can never authorize a request,
 choose an unknown/paid model, or bypass ZeroCostPolicy, current verified OpenRouter
 catalogue/settlement/limits, offline, cancellation, thermal or RAM admission.
-Integrate later as a conservative extra input to AdaptiveRouter; do not treat
-advice as a dispatch token.
+Integrate later as a conservative extra input to AdaptiveRouter AUTO only; do not
+replace explicit user mode choices or treat advice as a dispatch token. When local
+model SHA/backend/quantization or selected cloud model changes, call
+`resetRouting()` to avoid mixing incomparable observed outcomes; validated knowledge
+remains. This v1 aggregate does not learn independent rankings for multiple model IDs.
 
 ### Persistence and tests
 
@@ -106,7 +109,8 @@ with user-visible message/reset, not silent memory loss.
 `ExperienceEngineTest` verifies default off, unverified isolation, correction,
 same-topic conflict, rejection erasure, relevant bounded retrieval, age decay,
 atomic reload, disabled persistence, deletion, malformed/corrupt state,
-credential-pattern rejection, clock rollback, verified-only aggregate learning,
+credential-pattern rejection, clock rollback, full-capacity denial without corrupting store, model-change reset,
+verified-only aggregate learning,
 category isolation, sample gates, rollback and no-paid/offline/consent guards.
 Unit tests use synthetic facts and test temp files only. No live model or phone
 test, no private data, and no UI integration yet.

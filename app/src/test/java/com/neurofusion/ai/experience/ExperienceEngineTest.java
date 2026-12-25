@@ -110,6 +110,41 @@ public final class ExperienceEngineTest {
         e.deleteAll();assertFalse(e.enabled());assertFalse(Files.exists(file()));
         ExperienceEngine restarted=open();assertFalse(restarted.enabled());assertEquals(0,restarted.stats(Category.CODE,Route.LOCAL).samples);
     }
+    @Test public void capacityDenialPreservesHealthyStoreAndAllowsDeletion()throws Exception{
+        final int limit=256*1024;
+        org.json.JSONArray entries=new org.json.JSONArray();
+        JSONObject fixture=new JSONObject().put("schema",1).put("enabled",true).put("last_ms",clock.ms)
+                .put("entries",entries).put("stats",new JSONObject());
+        String first=null;
+        while(entries.length()<127){
+            int i=entries.length();String id=java.util.UUID.randomUUID().toString();
+            String topic="主题"+i+"例".repeat(55), statement="测".repeat(600),source="源".repeat(160);
+            JSONObject item=new JSONObject().put("id",id).put("topic",topic).put("statement",statement)
+                    .put("state","VERIFIED").put("provenance","INDEPENDENT_TEST").put("source_ref",source)
+                    .put("created_ms",clock.ms).put("updated_ms",clock.ms).put("verified_ms",clock.ms);
+            entries.put(item);if(first==null)first=id;
+            if(fixture.toString().getBytes(StandardCharsets.UTF_8).length>limit){
+                entries.remove(entries.length()-1);break;
+            }
+        }
+        // Fill remaining space with a small pending synthetic fact, if needed.
+        if(fixture.toString().getBytes(StandardCharsets.UTF_8).length<limit-900){
+            JSONObject pad=new JSONObject().put("id",java.util.UUID.randomUUID().toString())
+                .put("topic","填充示例").put("statement","字").put("state","UNCERTAIN").put("provenance","NONE")
+                .put("source_ref","").put("created_ms",clock.ms).put("updated_ms",clock.ms).put("verified_ms",0);
+            entries.put(pad);
+            int remaining=limit-fixture.toString().getBytes(StandardCharsets.UTF_8).length;
+            int n=Math.min(600,Math.max(1,(remaining-200)/3));
+            pad.put("statement","字".repeat(n));
+        }
+        byte[] bytes=fixture.toString().getBytes(StandardCharsets.UTF_8);
+        assertTrue(bytes.length<=limit && bytes.length>limit-1800);
+        Files.write(file(),bytes);
+        ExperienceEngine e=open();assertTrue(e.healthy());assertTrue(e.enabled());
+        try{e.propose("内存测试","测".repeat(600));fail();}catch(IOException expected){}
+        assertTrue(e.healthy());assertTrue(e.enabled());assertArrayEquals(bytes,Files.readAllBytes(file()));
+        e.delete(first);assertTrue(e.healthy());
+    }
     @Test public void corruptSchemaAndTrailingDataFailClosedAndExplicitReset()throws Exception{
         ExperienceEngine e=enabled();fact(e,"Синтетика","Тест проверен");
         String good=e.exportLocal();
@@ -165,6 +200,13 @@ public final class ExperienceEngineTest {
             e.recordOutcome(Category.CODE,Route.LOCAL,Outcome.VERIFIED_FAILURE,VerificationOrigin.INDEPENDENT_TEST,400);
             e.recordOutcome(Category.CODE,Route.CLOUD,Outcome.VERIFIED_SUCCESS,VerificationOrigin.INDEPENDENT_TEST,200);
         }
+    }
+    @Test public void modelChangeResetPreservesVerifiedKnowledge()throws Exception{
+        ExperienceEngine e=enabled();fact(e,"Алгоритм","Синтетическое решение");
+        cloudBetter(e);assertEquals(Advice.CONSIDER_CLOUD,e.advice(Category.CODE,ALLOW));
+        e.resetRouting();assertEquals(0,e.stats(Category.CODE,Route.CLOUD).samples);
+        assertEquals(Advice.DEFAULT_LOCAL_FIRST,e.advice(Category.CODE,ALLOW));
+        assertEquals(1,e.retrieve("Алгоритм").size());assertEquals(0,open().stats(Category.CODE,Route.CLOUD).samples);
     }
     @Test public void conservativeLearningAndRollback()throws Exception{
         ExperienceEngine e=enabled();cloudBetter(e);

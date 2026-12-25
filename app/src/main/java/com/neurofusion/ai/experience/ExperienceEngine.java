@@ -124,7 +124,7 @@ public final class ExperienceEngine {
             if(Files.exists(this.file))data=decode(this.file,clock.nowMs());
         }catch(Exception e){healthy=false;}
     }
-    public synchronized boolean healthy(){return healthy;}
+    public synchronized boolean healthy(){return healthy && timeValid();}
     public synchronized boolean enabled(){return healthy && data.enabled && timeValid();}
     private boolean timeValid(){return clock.nowMs()>=data.lastMs;}
     public synchronized void setEnabled(boolean enabled)throws IOException {
@@ -255,6 +255,13 @@ public final class ExperienceEngine {
         next.stats.put(key,next.stats.getOrDefault(key,prior()).add(outcome==Outcome.VERIFIED_SUCCESS,latencyMs,next.lastMs,origin));
         commit(next);return true;
     }
+    /** Reset aggregate route learning when model/version/backend changes; knowledge remains.
+     * Caller must invoke this on a changed tested model configuration, not mix scores
+     * across model identities. Safe even if memory opt-in is disabled.
+     */
+    public synchronized void resetRouting()throws IOException {
+        ensureHealthy();Snapshot next=next();next.stats.clear();prune(next);commit(next);
+    }
     public synchronized Stats stats(Category category,Route route) {
         if(!enabled() || category==null || route==null)return prior();
         Stats v=data.stats.get(key(category,route));
@@ -307,9 +314,11 @@ public final class ExperienceEngine {
     }
     private void commit(Snapshot next)throws IOException {
         ensureHealthy();
+        final byte[] bytes;
+        try{bytes=encode(next).toString().getBytes(StandardCharsets.UTF_8);}
+        catch(Exception e){throw new IOException("Experience encoding failed");}
+        if(bytes.length>MAX_FILE_BYTES)throw new IOException("Memory full; delete or forget entries");
         try {
-            byte[] bytes=encode(next).toString().getBytes(StandardCharsets.UTF_8);
-            if(bytes.length>MAX_FILE_BYTES)throw new IOException("Experience limit");
             Files.createDirectories(file.getParent());
             try(FileChannel channel=FileChannel.open(temp,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)){
                 ByteBuffer b=ByteBuffer.wrap(bytes);while(b.hasRemaining())channel.write(b);channel.force(true);
