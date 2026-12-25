@@ -69,6 +69,9 @@ class ChatActivity : Activity() {
     private fun useImported() = modelFile.isFile && (!hasBundle() || modelPrefs.getBoolean("imported",false))
     private fun selectedModelFile() = if (useImported()) modelFile else File(filesDir,bundledPrimary().fileName)
     private val history = ArrayList<ChatMessage>()
+    // Exact fragment and stop metadata kept separate from displayed diagnostic annotations.
+    private var lastLocalCompletion:ChatCompletionBudget.Completion?=null
+    private var pendingContinuation:ChatCompletionBudget.Pending?=null
     private lateinit var importButton: Button
     private lateinit var loadButton: Button
     private lateinit var unloadButton: Button
@@ -154,6 +157,7 @@ class ChatActivity : Activity() {
                 menu.add(0,9,6,"Сравнить CPU / GPU автоматически")
                 menu.add(0,6,6,"Отправить журнал тестов")
                 menu.add(0,7,7,"Удалить журнал тестов")
+                menu.add(0,13,8,"Продолжить ответ локально").isEnabled=active==null && model!=null && (pendingContinuation?.canContinue()==true)
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
                         1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
@@ -165,6 +169,7 @@ class ChatActivity : Activity() {
                         7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
                         8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
                         9 -> { chooseComparison(); true }
+                        13 -> { continueLocalAnswer(); true }
                         else -> false
                     }
                 }
@@ -197,7 +202,7 @@ class ChatActivity : Activity() {
         }
         prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
         val actions=row(root)
-        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
+        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();pendingContinuation=null;lastLocalCompletion=null;val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
         stopButton=button("Стоп",actions){ requestStop() }
         setContentView(root)
         root.requestApplyInsets()
@@ -434,15 +439,83 @@ class ChatActivity : Activity() {
         } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
     }
     private suspend fun closeModel(){
-        val old=model;model=null;loadedModelFile=null;loadedContext=LocalPolicy.CONTEXT;history.clear();testReport.invalidate()
+        val old=model;model=null;loadedModelFile=null;loadedContext=LocalPolicy.CONTEXT;history.clear();pendingContinuation=null;lastLocalCompletion=null;testReport.invalidate()
         if(old!=null) withContext(NonCancellable+Dispatchers.IO){old.close()}
     }
-    private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null)=coroutineScope {
+    private data class PreparedInteractive(val formatted:String,val plan:ChatCompletionBudget.Plan)
+    private fun knownBundledByteBpe()=loadedModelFile?.name==bundledPrimary().fileName
+    private fun continueLocalAnswer(){
+        val pending=pendingContinuation
+        if(pending==null || !pending.canContinue() || model==null || active!=null || thermal>=3){
+            Toast.makeText(this,"Нет доступного продолжения или модель занята",Toast.LENGTH_SHORT).show();return
+        }
+        // Explicit local continuation, never uses selected cloud mode.
+        launchOperation(true){generate(pending.question,continuation=pending)}
+    }
+    private suspend fun prepareInteractive(engine:LlmWrapper,text:String,continuation:ChatCompletionBudget.Pending?):PreparedInteractive {
+        val kind=if(continuation==null)ChatCompletionBudget.kind(text) else ChatCompletionBudget.Kind.CONTINUATION
+        val known=knownBundledByteBpe()
+        var instruction=ChatCompletionBudget.systemInstruction(kind)
+        suspend fun format(messages:List<ChatMessage>):String =
+            engine.applyChatTemplate(messages.toTypedArray(),null,false).getOrThrow().formattedText
+        suspend fun formatWithInstruction(messages:List<ChatMessage>):String {
+            if(instruction.isEmpty())return format(messages)
+            return try { format(listOf(ChatMessage("system",instruction))+messages) }
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){instruction="";format(messages)} // imported template may reject system role
+        }
+        if(continuation!=null){
+            // Preserve exact original user question; trim only previous assistant tail.
+            // Each attempt is a fresh bounded context, not a second model or larger KV cache.
+            var best:PreparedInteractive?=null
+            for(limit in listOf(384,256,128,64,32)){
+                val tail=continuation.tail(limit)
+                if(tail.isEmpty())continue
+                val formatted=formatWithInstruction(listOf(ChatMessage("user",continuation.question),
+                    ChatMessage("assistant",tail),ChatMessage("user",ChatCompletionBudget.CONTINUE_USER)))
+                val plan=ChatCompletionBudget.plan(formatted,loadedContext,known,kind,0)
+                if(plan.canGenerate()){
+                    val candidate=PreparedInteractive(formatted,plan)
+                    if(plan.maxOutput>=plan.preferredOutput)return candidate
+                    if(best==null || plan.maxOutput>best.plan.maxOutput)best=candidate
+                }
+            }
+            // System instruction is redundant with continuation user message; allow a tighter fallback.
+            if(best==null && instruction.isNotEmpty()){
+                instruction=""
+                val tail=continuation.tail(32)
+                if(tail.isNotEmpty()){
+                    val formatted=formatWithInstruction(listOf(ChatMessage("user",continuation.question),
+                        ChatMessage("assistant",tail),ChatMessage("user",ChatCompletionBudget.CONTINUE_USER)))
+                    val plan=ChatCompletionBudget.plan(formatted,loadedContext,known,kind,0)
+                    if(plan.canGenerate())return PreparedInteractive(formatted,plan)
+                }
+            }
+            return best?:error("Недостаточно места в контексте для продолжения. Исходный вопрос не обрезан; задайте более короткий запрос.")
+        }
+        val recent=history.takeLast(4).toMutableList()
+        if(recent.size%2!=0 || recent.chunked(2).any{it.size!=2 || it[0].role!="user" || it[1].role!="assistant"})recent.clear()
+        var dropped=0
+        while(true){
+            val formatted=formatWithInstruction(recent+ChatMessage("user",text))
+            val plan=ChatCompletionBudget.plan(formatted,loadedContext,known,kind,dropped)
+            if(plan.shouldDropHistory(recent.size/2)){
+                recent.removeAt(0);recent.removeAt(0);dropped++;continue
+            }
+            if(!plan.canGenerate() && instruction.isNotEmpty()){
+                instruction="";continue // preserve original question before removing optional guidance
+            }
+            check(plan.canGenerate()){"Запрос не помещается с запасом на ответ в текущий контекст. Сократите запрос; его текст не был обрезан."}
+            return PreparedInteractive(formatted,plan)
+        }
+    }
+    private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null,continuation:ChatCompletionBudget.Pending?=null)=coroutineScope {
         val engine=checkNotNull(model)
         require(thermal<3){"Высокая температура"}
         val request=modelRoute
         status.text=request+" • генерация; GPU не считается доказанным до отчёта"
-        output.append(if(test!=null) "\nТест "+test.id+": "+text+"\nИИ: " else "\nВы: "+text+"\nИИ: ")
+        output.append(if(test!=null) "\nТест "+test.id+": "+text+"\nИИ: " else if(continuation!=null) "\nПродолжение локально:\nИИ: " else "\nВы: "+text+"\nИИ: ")
+        if(test==null){lastLocalCompletion=null;pendingContinuation=null}
         val answer=StringBuilder()
         val pss=AtomicLong(Debug.getPss())
         val testBeforeRam=if(test!=null)memoryAvailable() else 0L
@@ -460,14 +533,22 @@ class ChatActivity : Activity() {
         var testError:String?=null
         var testDelta:List<Long> = emptyList()
         var testProven=false
+        var interactivePlan:ChatCompletionBudget.Plan?=null
         try {
             check(engine.reset()==0){"Не удалось сбросить контекст"}
-            val recent=if(test!=null) mutableListOf<ChatMessage>() else history.takeLast(4).toMutableList()
-            while(recent.sumOf{it.content.length}>1800 && recent.size>=2){recent.removeAt(0);recent.removeAt(0)}
-            val messages=(recent+ChatMessage("user",text)).toTypedArray()
-            val template=engine.applyChatTemplate(messages,null,false).getOrThrow()
-            val maxTokens=if(comparisonId!=null)DeviceComparisonPlan.MAX_OUTPUT else LocalPolicy.MAX_OUTPUT
-            engine.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=maxTokens))
+            val formatted:String
+            val maxTokens:Int
+            if(test!=null){
+                // Fixed benchmark: exact single user prompt, original sampler and cap.
+                formatted=engine.applyChatTemplate(arrayOf(ChatMessage("user",text)),null,false).getOrThrow().formattedText
+                maxTokens=if(comparisonId!=null)DeviceComparisonPlan.MAX_OUTPUT else LocalPolicy.MAX_OUTPUT
+            }else{
+                val prepared=prepareInteractive(engine,text,continuation)
+                formatted=prepared.formatted;interactivePlan=prepared.plan;maxTokens=prepared.plan.maxOutput
+                status.text=request+" • лимит ответа "+maxTokens+"; контекст "+loadedContext+
+                    (if(prepared.plan.historyPairsDropped>0)" • без "+prepared.plan.historyPairsDropped+" старых пар" else "")
+            }
+            engine.generateStreamFlow(prompt=formatted,config=GenerationConfig(maxTokens=maxTokens))
                 .buffer(Channel.UNLIMITED).collect{ event ->
                     when(event){
                         is LlmStreamResult.Token -> {
@@ -489,14 +570,40 @@ class ChatActivity : Activity() {
             val p=profile
             val verdict=if(request=="cpu") "CPU requested" else if(proven) "GPU validated: OpenCL kernels + sync + scheduler split" else "GPU NOT PROVEN — reject benchmark; no CPU fallback requested"
             latestProof=verdict+"; request="+request+"; deltas(gpuKernels,syncs,splits)="+delta+"; generated="+(p?.generatedTokens?:0)+"; TTFT_ms="+(p?.ttftMs?:-1)+"; tok_per_sec="+(p?.decodingSpeed?:-1)+"; peak_sampled_PSS_KiB="+pss.get()+"; thermal="+thermal+"; completed="+completed
+            if(test==null){
+                val budget=checkNotNull(interactivePlan)
+                latestProof+="; prompt_bound_bytes_based="+budget.promptUpperBound+"; budget="+budget.maxOutput+
+                    "; context="+budget.context+"; prompt_tokens="+(p?.promptTokens?:"unknown")+"; sdk_stop_reason="+(p?.stopReason?:"unknown")
+            }
             android.util.Log.i("NeuroFusionProof",latestProof)
             if(p!=null)status.text=latestProof
             if(request=="gpu" && !proven){output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
-            if(test==null && completed && !stopping && answer.isNotBlank()){
-                history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
-                while(history.size>4){history.removeAt(0);history.removeAt(0)}
-            }
-            if(!completed)status.text="Поток завершён без профиля. Первый фрагмент: "+(first?.toString()?:"нет")
+            if(test==null){
+                val completion=ChatCompletionBudget.finish(answer.toString(),p?.stopReason,p?.promptTokens,p?.generatedTokens,
+                    completed,stopping,checkNotNull(interactivePlan))
+                lastLocalCompletion=completion
+                val combined=if(answer.isNotBlank())runCatching {
+                    if(continuation==null)ChatCompletionBudget.Pending.initial(text,answer.toString()) else continuation.append(answer.toString())
+                }.getOrNull() else null
+                if(completion.finalAnswer() && combined!=null){
+                    history.add(ChatMessage("user",combined.question));history.add(ChatMessage("assistant",combined.combinedAnswer))
+                    while(history.size>4){history.removeAt(0);history.removeAt(0)}
+                }
+                if(completion.mayContinue() && combined?.canContinue()==true)pendingContinuation=combined
+                val stopLabel=when(completion.outcome){
+                    ChatCompletionBudget.Outcome.COMPLETE -> "Ответ завершён"
+                    ChatCompletionBudget.Outcome.TRUNCATED -> "Ответ достиг лимита SDK; возможен неполный итог"
+                    ChatCompletionBudget.Outcome.POSSIBLE_BUDGET_LIMIT -> "Достигнут заданный бюджет; причина остановки SDK не подтверждена"
+                    ChatCompletionBudget.Outcome.CONTEXT_OVERFLOW -> "Профиль сообщает превышение контекста; ответ не считается полным"
+                    ChatCompletionBudget.Outcome.CANCELLED -> "Генерация остановлена"
+                    ChatCompletionBudget.Outcome.UNCONFIRMED -> "Полное завершение ответа не подтверждено SDK"
+                }
+                if(!completion.finalAnswer()){
+                    output.append("\n["+stopLabel+(if(pendingContinuation!=null)". Меню → Продолжить ответ локально" else "")+"]")
+                    scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+                }
+                status.text=request+" • "+stopLabel+" • "+(completion.generatedTokens?:"?")+"/"+completion.plan.maxOutput+" токенов • SDK: "+(completion.sdkStopReason?:"не указан")
+            }else if(!completed)status.text="Поток завершён без профиля. Первый фрагмент: "+(first?.toString()?:"нет")
         } catch(e:Throwable){
             if(test!=null)testError=e.javaClass.simpleName
             throw e
