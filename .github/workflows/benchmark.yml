@@ -1,0 +1,21 @@
+name: Benchmark evaluator
+on:
+  push:
+    paths:
+      - 'benchmark/**'
+      - '.github/workflows/benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  evaluator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline evaluator unit tests
+        run: python -m unittest discover -s benchmark -v
+      - name: Validate fixture cannot certify performance
+        run: python benchmark/evaluator.py compare benchmark/sample.jsonl benchmark/sample.jsonl

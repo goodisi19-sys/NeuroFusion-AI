@@ -47,31 +47,65 @@ class ChatActivity : Activity() {
     private val thermal: Int get() = getSystemService(PowerManager::class.java).currentThermalStatus
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL; it.setPadding(24,36,24,24) }
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            v.setPadding(24 + insets.systemWindowInsetLeft,36 + insets.systemWindowInsetTop,24 + insets.systemWindowInsetRight,24 + insets.systemWindowInsetBottom)
-            insets
+        val ui = NeuroUi(this)
+        val root = ui.screen()
+        val header = ui.row()
+        val brand = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL }
+        brand.addView(ui.title("NeuroFusion AI"))
+        brand.addView(ui.caption("Локальный чат  ·  Без интернета"))
+        header.addView(brand, LinearLayout.LayoutParams(0,-2,1f))
+        val menuButton = ui.secondary("Меню").also {
+            it.contentDescription = "Дополнительные действия"
+            header.addView(it, LinearLayout.LayoutParams(-2,-2))
         }
-        val header = TextView(this).also { it.text = "NeuroFusion AI • локальный чат"; it.textSize = 22f }
         root.addView(header)
-        status = TextView(this).also { it.text = "CPU • без интернета • выберите GGUF" }; root.addView(status)
-        fun button(text: String, container: LinearLayout, action: () -> Unit): Button =
-            Button(this).also { it.text = text; container.addView(it, LinearLayout.LayoutParams(0,-2,1f)); it.setOnClickListener { action() } }
-        fun row() = LinearLayout(this).also { root.addView(it) }
-        val first = row()
+        ui.space(root,12)
+        val panel = ui.card()
+        panel.addView(ui.caption("МОДЕЛЬ  /  CPU"))
+        status = ui.body("Выберите локальный файл GGUF").also {
+            it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            panel.addView(it)
+        }
+        fun button(text: String, container: LinearLayout, primary: Boolean = false, action: () -> Unit): Button =
+            (if(primary) ui.primary(text) else ui.secondary(text)).also {
+                container.addView(it, LinearLayout.LayoutParams(0,-2,1f).apply {
+                    marginEnd = ui.dp(3); marginStart = ui.dp(3)
+                })
+                it.setOnClickListener { action() }
+            }
+        fun row(container: LinearLayout) = ui.row().also { container.addView(it) }
+        val first = row(panel)
         importButton = button("Импорт GGUF",first){ pick() }
-        loadButton = button("Загрузить",first){ launchOperation { load() } }
-        val second = row()
+        loadButton = button("Загрузить",first,true){ launchOperation { load() } }
+        val second = row(panel)
         unloadButton = button("Выгрузить",second){ launchOperation { closeModel(); status.text = "Модель выгружена" } }
-        removeButton = button("Удалить GGUF",second){ android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};status.text="Копия удалена" } }.show() }
-        val third = row()
-        button("Диагностика",third){ if(active == null) startActivity(Intent(this, MainActivity::class.java)) else Toast.makeText(this,"Сначала завершите операцию",Toast.LENGTH_SHORT).show() }
-        button("Лицензии",third){ val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show() }
-        output = TextView(this).also { it.setTextIsSelectable(true);it.textSize=16f }
-        scroll = ScrollView(this).also { it.addView(output); root.addView(it,LinearLayout.LayoutParams(-1,0,1f)) }
-        prompt = EditText(this).also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
-        val actions=row()
-        sendButton=button("Отправить",actions){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();launchOperation(true){generate(text)} } else status.text="Нужна модель, непустой запрос и допустимая температура" }
+        removeButton = button("Удалить",second){
+            android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};status.text="Копия удалена" } }.show()
+        }.also { it.contentDescription = "Удалить локальную копию GGUF" }
+        root.addView(panel)
+        menuButton.setOnClickListener {
+            PopupMenu(this, menuButton).apply {
+                menu.add(0,1,0,"Диагностика устройства")
+                menu.add(0,2,1,"Лицензии движка")
+                setOnMenuItemClickListener { item ->
+                    when(item.itemId){
+                        1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
+                        2 -> { val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show(); true }
+                        else -> false
+                    }
+                }
+                show()
+            }
+        }
+        ui.space(root,12)
+        val conversation = ui.card().also { it.addView(ui.caption("ДИАЛОГ")) }
+        output = ui.body("").also { it.setTextIsSelectable(true); it.textSize = 16f; it.setLineSpacing(ui.dp(3).toFloat(), 1f) }
+        scroll = ScrollView(this).also { it.isFillViewport = true; it.addView(output); conversation.addView(it, LinearLayout.LayoutParams(-1,0,1f)) }
+        root.addView(conversation, LinearLayout.LayoutParams(-1,0,1f))
+        ui.space(root,8)
+        prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
+        val actions=row(root)
+        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();launchOperation(true){generate(text)} } else status.text="Нужна модель, непустой запрос и допустимая температура" }
         stopButton=button("Стоп",actions){ requestStop() }
         setContentView(root)
         refresh()
