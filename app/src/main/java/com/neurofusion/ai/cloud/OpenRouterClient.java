@@ -74,6 +74,7 @@ public final class OpenRouterClient {
     private boolean enabled;
     private Abort active;
     private Map<String,Long> catalog=Collections.emptyMap();
+    private List<FreeModelCapabilities> capabilities=Collections.emptyList();
     public OpenRouterClient(ZeroCostPolicy.Clock clock,Transport transport,Ledger ledger) {
         this.clock=clock;this.transport=transport;this.ledger=ledger;
         this.policy=new ZeroCostPolicy(clock);
@@ -86,7 +87,7 @@ public final class OpenRouterClient {
                 EnumSet.of(ZeroCostPolicy.Provider.OPENROUTER)) : ZeroCostPolicy.Settings.offline());
         if (!enabled) {
             if(active!=null)active.cancel();
-            catalog=Collections.emptyMap();
+            catalog=Collections.emptyMap();capabilities=Collections.emptyList();
         }
     }
     public synchronized void cancel() {
@@ -122,6 +123,14 @@ public final class OpenRouterClient {
     }
     /** Safe reuse of fresh, already verified public metadata within the same client. */
     public synchronized boolean isFreshFreeModel(String model) { return enabled && exactFree(model) && freshModel(model); }
+    /** Display/ranking metadata only, never authorization. Reuses one catalogue request. */
+    public synchronized List<FreeModelCapabilities> freshCapabilities() {
+        if(!enabled)return Collections.emptyList();
+        List<FreeModelCapabilities> out=new ArrayList<>();
+        for(FreeModelCapabilities item:capabilities)
+            if(isFreshFreeModel(item.id))out.add(item);
+        return Collections.unmodifiableList(out);
+    }
     static boolean exactFree(String model) {
         return model!=null && model.length()<=150 && model.matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free");
     }
@@ -182,18 +191,20 @@ public final class OpenRouterClient {
     public Result<List<String>> refreshCatalog(boolean consent) {
         Code pre=startGate(consent);if(pre!=Code.OK)return Result.fail(pre);
         Abort abort=begin();if(abort==null)return Result.fail(Code.BUSY);
-        synchronized(this){catalog=Collections.emptyMap();}
+        synchronized(this){catalog=Collections.emptyMap();capabilities=Collections.emptyList();}
         try {
             if(!metadataAllowed(abort))return Result.fail(abort.cancelled()?Code.CANCELLED:Code.LIMIT);
             Response response=transport.execute("GET",MODELS,null,null,abort);
             if(abort.cancelled())return Result.fail(Code.CANCELLED);
             Code status=http(response);if(status!=Code.OK){record(status,response.retryAfterMs);return Result.fail(status);}
             List<String> result=parseCatalog(response.body);
+            List<FreeModelCapabilities> details=FreeModelCapabilities.fromVerifiedCatalog(response.body,result);
             synchronized(this) {
                 if(!enabled || abort.cancelled())return Result.fail(Code.CANCELLED);
                 long now=clock.elapsedRealtimeMs();Map<String,Long> next=new LinkedHashMap<>();
                 for(String model:result)next.put(model,now);
                 catalog=Collections.unmodifiableMap(next);
+                capabilities=details;
             }
             return Result.ok(Collections.unmodifiableList(result));
         } catch(IOException | JSONException | RuntimeException e) {

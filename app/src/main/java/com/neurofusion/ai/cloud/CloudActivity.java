@@ -78,8 +78,7 @@ public final class CloudActivity extends Activity {
         selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onNothingSelected(AdapterView<?> p){}
             @Override public void onItemSelected(AdapterView<?> p,View v,int pos,long id){
-                Object item=p.getItemAtPosition(pos);
-                if(item instanceof String&&models.contains(item)){selectedModel=(String)item;updateModelLabel();}
+                if(pos>=0&&pos<models.size()){selectedModel=models.get(pos);updateModelLabel();}
             }
         });
         reconnect=secondary(advanced,"Переподключить аккаунт",()->new AlertDialog.Builder(this).setTitle("Заменить ключ?")
@@ -194,10 +193,12 @@ public final class CloudActivity extends Activity {
                 if(checked==null){invalidate();show("Ключ не удалось открыть. Переподключите аккаунт.");return;}
                 if(checked.code!=OpenRouterClient.Code.OK){invalidate();show(message(checked.code));return;}
                 if(listed==null||listed.code!=OpenRouterClient.Code.OK){invalidate();show(listed==null?"Каталог не получен.":message(listed.code));return;}
-                models=listed.value;selectedModel=FreeModelSelector.choose(models,null);
+                models=listed.value;
+                List<FreeModelCapabilities> eligible=FreeModelCapabilities.rank(client.freshCapabilities(),ZeroCostPolicy.MAX_INPUT_UTF8_BYTES+ZeroCostPolicy.MAX_OUTPUT_TOKENS+64,ZeroCostPolicy.MAX_OUTPUT_TOKENS,null);
+                selectedModel=eligible.isEmpty()?FreeModelSelector.choose(models,null):eligible.get(0).id;
                 if(selectedModel==null){invalidate();show("В каталоге нет модели, подтвердившей нулевой тариф и все ограничения. Платная замена запрещена.");return;}
                 verifiedAccount=ref;ready=true;updateModels();
-                show("Подключено. Бесплатная квота на момент проверки: "+checked.value+" запросов. Модель выбрана автоматически.");
+                show("Подключено. Бесплатная квота на момент проверки: "+checked.value+" запросов. Модель выбрана автоматически. Возможности заявлены поставщиком, рейтинг качества не измерен.");
                 updateControls();
                 // This was an explicit send button action, but still requires the separate preview dialog.
                 if(offerSend)pendingPromptPreview=true;
@@ -205,12 +206,28 @@ public final class CloudActivity extends Activity {
         });
     }
     private void updateModels(){
-        ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new ArrayList<>(models));
+        List<String> labels=new ArrayList<>();
+        java.util.Map<String,FreeModelCapabilities> caps=new java.util.HashMap<>();
+        for(FreeModelCapabilities item:client.freshCapabilities())caps.put(item.id,item);
+        for(String id:models){
+            FreeModelCapabilities item=caps.get(id);
+            String label=id;
+            if(item!=null)label+=" · контекст "+(item.contextTokens>0?Integer.toString(item.contextTokens):"?")+" · ответ "+(item.maxCompletionTokens>0?Integer.toString(item.maxCompletionTokens):"?");
+            labels.add(label);
+        }
+        String desired=selectedModel;
+        ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels);
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);selector.setAdapter(a);
-        if(selectedModel!=null&&models.contains(selectedModel))selector.setSelection(models.indexOf(selectedModel));
+        if(desired!=null&&models.contains(desired)){selectedModel=desired;selector.setSelection(models.indexOf(desired));}
         updateModelLabel();
     }
-    private void updateModelLabel(){modelLabel.setText(selectedModel==null?"Модель не выбрана":"Бесплатная модель: "+selectedModel);}
+    private void updateModelLabel(){
+        String label=selectedModel==null?"Модель не выбрана":"Бесплатная модель: "+selectedModel;
+        if(selectedModel!=null)for(FreeModelCapabilities item:client.freshCapabilities())if(item.id.equals(selectedModel)){
+            label+=" · заявленный контекст "+(item.contextTokens>0?Integer.toString(item.contextTokens):"?")+" · ответ "+(item.maxCompletionTokens>0?Integer.toString(item.maxCompletionTokens):"?");break;
+        }
+        modelLabel.setText(label);
+    }
     private boolean canSend(){
         return ready&&foreground&&!busy&&hasSetupConsent()&&verifiedAccount!=null&&verifiedAccount.equals(vault.accountRef())&&selectedModel!=null;
     }
@@ -224,6 +241,10 @@ public final class CloudActivity extends Activity {
         if(!canSend()||!network())return;
         final String text=prompt.getText().toString().trim(),model=selectedModel,ref=verifiedAccount;
         if(text.isEmpty()||!client.isFreshFreeModel(model)){show("Каталог устарел. Проверьте подключение.");return;}
+        int required=text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+ZeroCostPolicy.MAX_OUTPUT_TOKENS+64;
+        for(FreeModelCapabilities item:client.freshCapabilities())if(item.id.equals(model)&&((item.contextTokens>0&&item.contextTokens<required)||(item.maxCompletionTokens>0&&item.maxCompletionTokens<ZeroCostPolicy.MAX_OUTPUT_TOKENS))){
+            show("Заявленная ёмкость этой модели недостаточна. Выберите другую бесплатную модель.");return;
+        }
         new AlertDialog.Builder(this).setTitle("Передать только этот запрос?")
             .setMessage("OpenRouter · "+model+"\n\n"+text+"\n\nНе передаётся история или файлы; платной замены и автоматического повтора нет.")
             .setNegativeButton("Нет",null).setPositiveButton("Отправить",(d,w)->{

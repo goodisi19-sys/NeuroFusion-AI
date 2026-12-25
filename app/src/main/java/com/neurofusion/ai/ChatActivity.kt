@@ -32,7 +32,8 @@ import com.neurofusion.ai.routing.AdaptiveRouter
 import com.neurofusion.ai.routing.AdaptiveGrammar
 import com.neurofusion.ai.routing.OpenRouterAssist
 import com.neurofusion.ai.cloud.CloudKeyVault
-import com.neurofusion.ai.cloud.FreeModelSelector
+import com.neurofusion.ai.cloud.FreeModelCapabilities
+import com.neurofusion.ai.cloud.ZeroCostPolicy
 import com.neurofusion.ai.cloud.OpenRouterClient
 import com.neurofusion.ai.cloud.AndroidCloudClient
 
@@ -920,7 +921,9 @@ class ChatActivity : Activity() {
                         } finally { token.detach(stop) }
                     }
                     if(token.cancelled())return
-                    exactModel=FreeModelSelector.choose(catalogue,null)
+                    val minContext=text.toByteArray(Charsets.UTF_8).size+ZeroCostPolicy.MAX_OUTPUT_TOKENS+64
+                    exactModel=FreeModelCapabilities.rank(c.freshCapabilities(),minContext,ZeroCostPolicy.MAX_OUTPUT_TOKENS,null)
+                        .firstOrNull()?.id?.takeIf{it in catalogue}
                     if(exactModel!=null){
                         val disclosed=confirmHybrid("Разрешить облачную помощь?",
                             "Модель: "+exactModel+"\n\nТолько этот запрос может быть отправлен OpenRouter:\n\n"+text+
@@ -953,7 +956,7 @@ class ChatActivity : Activity() {
             }
             val label=when(result.source){
                 AdaptiveRouter.Source.CLOUD_LOCALLY_CHECKED -> "Облачный ответ · проверен локальной моделью, не гарантия фактов"
-                AdaptiveRouter.Source.LOCAL -> if(result.cloudAttempted) "Локальный ответ · облако не прошло проверку или недоступно" else "Локальный ответ · облако не использовано"
+                AdaptiveRouter.Source.LOCAL -> if(result.cloudAttempted) "Локальный ответ · облако не прошло проверку или недоступно" else if(consider && exactModel==null && cloudMetadataApproved) "Локальный ответ · подходящая бесплатная модель не подтверждена" else "Локальный ответ · облако не использовано"
                 else -> "Ответ не получен"
             }
             if(result.answer.isNotBlank())output.appendAnswer(result.answer) else output.note("Нет проверенного ответа")
