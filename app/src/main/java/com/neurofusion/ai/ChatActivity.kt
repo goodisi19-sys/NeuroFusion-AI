@@ -79,7 +79,7 @@ class ChatActivity : Activity() {
     private lateinit var removeButton: Button
     private lateinit var sendButton: Button
     private lateinit var stopButton: Button
-    private lateinit var output: TextView
+    private lateinit var output: ChatTranscript
     private lateinit var status: TextView
     private lateinit var prompt: EditText
     private lateinit var scroll: ScrollView
@@ -91,22 +91,24 @@ class ChatActivity : Activity() {
         val root = ui.screen()
         val header = ui.row()
         val brand = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL }
-        brand.addView(ui.title("NeuroFusion AI"))
-        brand.addView(ui.caption("Локально по умолчанию  ·  Облако с разрешения"))
+        brand.addView(ui.title("NeuroFusion AI").apply{textSize=20f})
         header.addView(brand, LinearLayout.LayoutParams(0,-2,1f))
         val menuButton = ui.secondary("Меню").also {
             it.contentDescription = "Дополнительные действия"
             header.addView(it, LinearLayout.LayoutParams(-2,-2))
         }
         root.addView(header)
-        ui.space(root,12)
+        ui.space(root,3)
+        var settingsDialog:android.app.AlertDialog?=null
         val panel = ui.card()
         panel.addView(ui.caption("МОДЕЛЬ  /  CPU · GPU"))
         status = ui.body(if(hasBundle()) "Встроенная Qwen3 4B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Сборка без модели · установите полную версию APK").also {
             it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            it.maxLines = 4
+            it.maxLines = 1
+            it.textSize=12f
             it.ellipsize = android.text.TextUtils.TruncateAt.END
-            panel.addView(it)
+            root.addView(it)
+            it.setOnClickListener { android.app.AlertDialog.Builder(this).setTitle("Состояние").setMessage(status.text).setPositiveButton("ОК",null).show() }
         }
         backendPicker = Spinner(this).also { picker ->
             picker.contentDescription = "Вычислительный режим модели"
@@ -128,7 +130,7 @@ class ChatActivity : Activity() {
                 container.addView(it, LinearLayout.LayoutParams(0,-2,1f).apply {
                     marginEnd = ui.dp(3); marginStart = ui.dp(3)
                 })
-                it.setOnClickListener { action() }
+                it.setOnClickListener { if(container.parent==panel) settingsDialog?.dismiss();action() }
             }
         fun row(container: LinearLayout) = ui.row().also { container.addView(it) }
         val first = row(panel)
@@ -145,11 +147,11 @@ class ChatActivity : Activity() {
                 modelPrefs.edit().putBoolean("imported",false).apply(); load()
             } }
         }
-        root.addView(panel)
-        ui.onImeVisibility = { visible -> panel.visibility = if (visible) View.GONE else View.VISIBLE }
+
         menuButton.setOnClickListener {
             PopupMenu(this, menuButton).apply {
-                menu.add(0,1,0,"Диагностика устройства")
+                menu.add(0,11,0,"Модель и режим ответа")
+                menu.add(0,1,1,"Диагностика устройства")
                 menu.add(0,2,1,"Лицензии движка")
                 menu.add(0,3,2,"Отчёт теста CPU / GPU")
                 menu.add(0,4,3,"Облако (вручную)")
@@ -170,6 +172,14 @@ class ChatActivity : Activity() {
                         7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
                         8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
                         9 -> { chooseComparison(); true }
+                        11 -> {
+                            val settingsScroll=ScrollView(this@ChatActivity).apply{addView(panel)}
+                            settingsDialog=android.app.AlertDialog.Builder(this@ChatActivity).setTitle("Настройки модели и режима")
+                                .setView(settingsScroll).setPositiveButton("Готово",null).create().also { dlg ->
+                                    dlg.setOnDismissListener { settingsScroll.removeView(panel); settingsDialog=null }
+                                    dlg.show()
+                                };true
+                        }
                         10 -> { if(active==null) startActivity(Intent(this@ChatActivity,MemoryActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show();true }
                         else -> false
                     }
@@ -177,12 +187,12 @@ class ChatActivity : Activity() {
                 show()
             }
         }
-        ui.space(root,12)
-        val conversation = ui.card().also { it.addView(ui.caption("ДИАЛОГ")) }
-        output = ui.body("").also { it.setTextIsSelectable(true); it.textSize = 16f; it.setLineSpacing(ui.dp(3).toFloat(), 1f) }
+        ui.space(root,3)
+        val conversation = LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
+        output = ChatTranscript(this,ui)
         scroll = ScrollView(this).also { it.isFillViewport = true; it.addView(output); conversation.addView(it, LinearLayout.LayoutParams(-1,0,1f)) }
         root.addView(conversation, LinearLayout.LayoutParams(-1,0,1f))
-        ui.space(root,8)
+        ui.space(root,4)
         modePicker = Spinner(this).also { picker ->
             picker.contentDescription = "Режим ответа"
             picker.minimumHeight = ui.dp(48)
@@ -199,12 +209,14 @@ class ChatActivity : Activity() {
                     }
                 }
             }
-            root.addView(picker)
+            panel.addView(ui.caption("РЕЖИМ ОТВЕТА"));panel.addView(picker)
         }
-        prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
-        val actions=row(root)
-        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text,allowMemory=true) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
-        stopButton=button("Стоп",actions){ requestStop() }
+        val composerRow=ui.row().apply { gravity=android.view.Gravity.BOTTOM }
+        root.addView(composerRow)
+        prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); composerRow.addView(it,LinearLayout.LayoutParams(0,-2,1f)) }
+        val actions=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;composerRow.addView(this,LinearLayout.LayoutParams(ui.dp(94),-2).also{it.marginStart=ui.dp(4)})}
+        sendButton=ui.primary("Отправить").also { actions.addView(it,LinearLayout.LayoutParams(-1,-2));it.setOnClickListener{ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text,allowMemory=true) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" } }
+        stopButton=ui.secondary("Стоп").also{actions.addView(it,LinearLayout.LayoutParams(-1,-2));it.setOnClickListener{requestStop()}}
         setContentView(root)
         root.requestApplyInsets()
         refresh()
@@ -259,7 +271,7 @@ class ChatActivity : Activity() {
         val case=TestReport.cases.first { it.id=="ru01" }
         val savedContext=loadedContext
         val savedHistory=history.toList()
-        val savedTranscript=output.text.toString()
+        val savedTranscript=output.snapshot()
         launchOperation(true){
             autoBench=true
             comparisonId=java.util.UUID.randomUUID().toString()
@@ -302,7 +314,7 @@ class ChatActivity : Activity() {
                             }
                         } catch(_:Throwable){restored=false}
                         finally{benchLoading=false;benchRestoring=false}
-                        output.text=savedTranscript
+                        output.restore(savedTranscript)
                         history.clear();if(restored)history.addAll(savedHistory)
                         status.text=if(restored)"Сравнение завершено или остановлено. CPU восстановлен; отправьте журнал." else "Сравнение завершено или остановлено. CPU не загружен: остудите устройство, затем нажмите «Загрузить»."
                     }
@@ -332,7 +344,10 @@ class ChatActivity : Activity() {
         unloadButton.isEnabled=idle && model!=null
         removeButton.isEnabled=idle && modelFile.exists()
         sendButton.isEnabled=idle && model!=null
-        stopButton.isEnabled=!idle && (generation || preparingBundle) && !stopping
+        val canStop=!idle && (generation || preparingBundle)
+        sendButton.visibility=if(canStop) View.GONE else View.VISIBLE
+        stopButton.visibility=if(canStop) View.VISIBLE else View.GONE
+        stopButton.isEnabled=canStop && !stopping
     }
     private fun launchOperation(isGeneration:Boolean=false, block:suspend ()->Unit){
         if(active!=null || closing) return
@@ -439,7 +454,7 @@ class ChatActivity : Activity() {
                     runtime_id="llama_cpp",compute_unit=LocalPolicy.route(request))).build().getOrThrow()
             }
             model=checkNotNull(candidate);candidate=null;modelRoute=request;loadedModelFile=chosen;loadedContext=requestedContext
-            history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст $loadedContext"; output.text=""
+            history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст $loadedContext"; output.clear()
         } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
     }
     private suspend fun closeModel(){
@@ -451,7 +466,7 @@ class ChatActivity : Activity() {
         require(thermal<3){"Высокая температура"}
         val request=modelRoute
         status.text=request+" • генерация; GPU не считается доказанным до отчёта"
-        output.append(if(test!=null) "\nТест "+test.id+": "+text+"\nИИ: " else "\nВы: "+text+"\nИИ: ")
+        output.beginTurn(text,if(test!=null) "Тест "+test.id else "Вы")
         val answer=StringBuilder()
         val pss=AtomicLong(Debug.getPss())
         val testBeforeRam=if(test!=null)memoryAvailable() else 0L
@@ -478,7 +493,7 @@ class ChatActivity : Activity() {
             } else null
             // Explicit offline-only memory. Do not mix it with history or any adaptive/cloud turn.
             val messages=if(memory!=null){
-                output.append("[Локальная память: ${memory.count} подтверждённых записей]\n")
+                output.note("Локальная память: ${memory.count} подтверждённых записей")
                 arrayOf(ChatMessage("system",MemoryPrompt.SYSTEM),ChatMessage("user",memory.data))
             } else (recent+ChatMessage("user",text)).toTypedArray()
             val template=engine.applyChatTemplate(messages,null,false).getOrThrow()
@@ -488,7 +503,7 @@ class ChatActivity : Activity() {
                     when(event){
                         is LlmStreamResult.Token -> {
                             if(first==null) first=SystemClock.elapsedRealtime()-started
-                            answer.append(event.text);output.append(event.text);scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+                            answer.append(event.text);output.appendAnswer(event.text);scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
                             if(thermal>=3 && !stopping) requestStop()
                         }
                         is LlmStreamResult.Error -> throw event.throwable
@@ -507,7 +522,7 @@ class ChatActivity : Activity() {
             latestProof=verdict+"; request="+request+"; deltas(gpuKernels,syncs,splits)="+delta+"; generated="+(p?.generatedTokens?:0)+"; TTFT_ms="+(p?.ttftMs?:-1)+"; tok_per_sec="+(p?.decodingSpeed?:-1)+"; peak_sampled_PSS_KiB="+pss.get()+"; thermal="+thermal+"; completed="+completed
             android.util.Log.i("NeuroFusionProof",latestProof)
             if(p!=null)status.text=latestProof
-            if(request=="gpu" && !proven){output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
+            if(request=="gpu" && !proven){output.note("GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк");return@coroutineScope}
             if(test==null && completed && !stopping && answer.isNotBlank() && memory==null){
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
@@ -517,6 +532,7 @@ class ChatActivity : Activity() {
             if(test!=null)testError=e.javaClass.simpleName
             throw e
         } finally {
+            output.finishTurn()
             withContext(NonCancellable){monitor.cancelAndJoin();stopJob?.join();stopJob=null
                 if(test!=null && identity!=null){
                     val p=profile
@@ -590,7 +606,7 @@ class ChatActivity : Activity() {
                 status.text="Облако недоступно или не подключено; локально."
                 hybridCancel=null;generate(text);return
             }
-            output.append("\nВы: "+text+"\nИИ: ")
+            output.beginTurn(text,"Вы")
             status.text="Локальный черновик · проверяем задачу…"
             // One draft, before any metadata or disclosure. Cache only in this turn.
             val rawDraft=withContext(Dispatchers.IO){
@@ -655,15 +671,15 @@ class ChatActivity : Activity() {
             val router=AdaptiveRouter(local,cloud,AdaptiveRouter.Network { networkValidated() })
             val result=withContext(Dispatchers.IO){router.run(AdaptiveRouter.Request(text,mode,exactModel,grant),token)}
             if(token.cancelled() || result.reason==AdaptiveRouter.Reason.CANCELLED){
-                output.append("[отменено]");status.text="Отменено";return
+                output.note("Отменено");status.text="Отменено";return
             }
             val label=when(result.source){
                 AdaptiveRouter.Source.CLOUD_LOCALLY_CHECKED -> "Облачный ответ · проверен локальной моделью, не гарантия фактов"
                 AdaptiveRouter.Source.LOCAL -> if(result.cloudAttempted) "Локальный ответ · облако не прошло проверку или недоступно" else "Локальный ответ · облако не использовано"
                 else -> "Ответ не получен"
             }
-            output.append(result.answer.ifBlank { "[нет проверенного ответа]" })
-            output.append("\n["+label+"]")
+            if(result.answer.isNotBlank())output.appendAnswer(result.answer) else output.note("Нет проверенного ответа")
+            output.note(label)
             if(result.answer.isNotBlank()){
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",result.answer))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
@@ -671,6 +687,7 @@ class ChatActivity : Activity() {
             status.text=label
             scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
         } finally {
+            output.finishTurn()
             client?.setEnabled(false,false)
             if(hybridCancel===token)hybridCancel=null
             hybridDialog?.dismiss();hybridDialog=null
