@@ -897,7 +897,7 @@ class ChatActivity : Activity() {
             var exactModel:String?=null
             var grant:AdaptiveRouter.Disclosure?=null
             if(consider && networkValidated()){
-                if(!cloudMetadataApproved) cloudMetadataApproved=confirmHybrid("Разрешить бесплатное облако?",
+                if(!cloudMetadataApproved) cloudMetadataApproved=com.neurofusion.ai.cloud.CloudActivity.hasSavedSetupConsent(applicationContext,vault) || confirmHybrid("Разрешить бесплатное облако?",
                     "Получим публичный каталог OpenRouter без текста запроса. Подтвердите бесплатный аккаунт без BYOK (сторонних ключей). Сам текст отправляется только после отдельного подтверждения.",
                     "Разрешаю · без BYOK")
                 if(token.cancelled())return
