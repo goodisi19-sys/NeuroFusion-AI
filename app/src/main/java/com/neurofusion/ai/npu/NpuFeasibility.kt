@@ -109,7 +109,7 @@ class NpuFeasibility(private val context: Context) {
                     while(isActive){peak.accumulateAndGet(Debug.getPss()){a,b->maxOf(a,b)};if(thermal>=3){runner.stopStream();break};delay(200)}
                 }
                 try {
-                    runner.generateStreamFlow(template.formattedText,GenerationConfig(maxTokens=64)).collect { event ->
+                    runner.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=64)).collect { event ->
                         when(event) {
                             is LlmStreamResult.Token -> text.append(event.text)
                             is LlmStreamResult.Error -> throw event.throwable
