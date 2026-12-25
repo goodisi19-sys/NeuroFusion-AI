@@ -1,7 +1,7 @@
 package com.neurofusion.ai.harness;
 
 import org.json.*;
-import javax.net.ssl.HttpsURLConnection;
+import okhttp3.*;
 import java.io.*;
 import java.net.*;
 import java.nio.ByteBuffer;
@@ -203,32 +203,50 @@ public final class GitHubPublicClient {
     }
     /** Official HTTPS transport. No authorization headers, cookies, redirect, alternate host or method. */
     public static final class HttpsTransport implements Transport {
+        private final OkHttpClient client=new OkHttpClient.Builder()
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            .cookieJar(CookieJar.NO_COOKIES).authenticator(okhttp3.Authenticator.NONE)
+            .proxyAuthenticator(okhttp3.Authenticator.NONE).proxy(Proxy.NO_PROXY)
+            .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+            .connectTimeout(5,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS)
+            .callTimeout(REQUEST_DEADLINE_MS,TimeUnit.MILLISECONDS)
+            .addNetworkInterceptor(chain->{
+                Request req=chain.request();AtomicBoolean once=req.tag(AtomicBoolean.class);
+                if(once==null||!once.compareAndSet(false,true)||req.header("Authorization")!=null||
+                   req.header("Cookie")!=null||req.header("Proxy-Authorization")!=null||!req.method().equals("GET")||
+                   !req.url().scheme().equals("https")||!req.url().host().equals("api.github.com"))
+                    throw new IOException("Prohibited exchange");
+                return chain.proceed(req);
+            }).build();
+        /** Inspect config only; no request. */
+        boolean secureConfig(){return !client.followRedirects()&&!client.followSslRedirects()&&!client.retryOnConnectionFailure()&&
+            client.cookieJar()==CookieJar.NO_COOKIES&&client.authenticator()==okhttp3.Authenticator.NONE&&
+            client.proxyAuthenticator()==okhttp3.Authenticator.NONE&&Proxy.NO_PROXY.equals(client.proxy());}
         @Override public Response get(URI endpoint,int maxBytes,AtomicBoolean c)throws IOException{
             if(endpoint==null||!"https".equals(endpoint.getScheme())||!"api.github.com".equals(endpoint.getHost())||
                endpoint.getPort()!=-1||endpoint.getRawUserInfo()!=null||endpoint.getFragment()!=null||
                !endpoint.getPath().startsWith("/repos/")||maxBytes<=0||maxBytes>MAX_RESPONSE_BYTES)throw new IOException("Denied endpoint");
             if(c.get())throw new IOException("Cancelled");
-            HttpsURLConnection conn=(HttpsURLConnection)endpoint.toURL().openConnection(Proxy.NO_PROXY);
-            long start=System.nanoTime();
-            try{
-                conn.setRequestMethod("GET");conn.setConnectTimeout(5000);conn.setReadTimeout(8000);
-                conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);
-                conn.setRequestProperty("Accept","application/vnd.github+json");
-                conn.setRequestProperty("X-GitHub-Api-Version",API_VERSION);
-                conn.setRequestProperty("User-Agent","NeuroFusion-Public-Reader");
-                conn.setRequestProperty("Accept-Encoding","identity");
-                int status=conn.getResponseCode();String remaining=conn.getHeaderField("X-RateLimit-Remaining");
+            Request req=new Request.Builder().url(endpoint.toString()).get()
+                .header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version",API_VERSION)
+                .header("User-Agent","NeuroFusion-Public-Reader").header("Accept-Encoding","identity")
+                .tag(AtomicBoolean.class,new AtomicBoolean(false)).build();
+            Call call=client.newCall(req);
+            // Bound total call duration; cancellation in body loop, no automatic retries.
+            try(okhttp3.Response response=call.execute()){
+                int status=response.code();String remaining=response.header("X-RateLimit-Remaining");
                 if(status!=200)return new Response(status,new byte[0],remaining);
-                long declared=conn.getContentLengthLong();if(declared>maxBytes)throw new TooLarge();
-                try(InputStream input=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                ResponseBody rb=response.body();if(rb==null)throw new IOException("Missing response");
+                if(rb.contentLength()>maxBytes)throw new TooLarge();
+                try(InputStream input=rb.byteStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] b=new byte[8192];int n;
                     while((n=input.read(b))!=-1){
-                        if(c.get()||Thread.currentThread().isInterrupted()||TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start)>REQUEST_DEADLINE_MS)throw new IOException("Stopped");
+                        if(c.get()||Thread.currentThread().isInterrupted()){call.cancel();throw new IOException("Stopped");}
                         if(n>maxBytes-out.size())throw new TooLarge();out.write(b,0,n);
                     }
                     return new Response(status,out.toByteArray(),remaining);
                 }
-            }finally{conn.disconnect();}
+            }finally{if(c.get()||Thread.currentThread().isInterrupted())call.cancel();}
         }
     }
 }
