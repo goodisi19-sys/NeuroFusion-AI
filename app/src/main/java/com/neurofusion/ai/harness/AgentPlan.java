@@ -10,6 +10,9 @@ public final class AgentPlan {
     public enum Tool {
         LOCAL_CHECKPOINT(false,"label"),
         GITHUB_READ_ISSUE(true,"repository","number"),
+        GITHUB_REPO_METADATA(true,"repository"),
+        GITHUB_LIST_ISSUES(true,"repository","state"),
+        GITHUB_READ_FILE(true,"repository","ref","path"),
         GITHUB_CREATE_ISSUE(true,"repository","title","body"),
         MAIL_PREPARE_DRAFT(true,"recipient","subject","body"),
         MAIL_SEND(true,"recipient","subject","body"),
@@ -70,6 +73,8 @@ public final class AgentPlan {
             String r=args.get("repository");
             require(r.matches("[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,100}")&&!r.contains("..")&&!r.startsWith(".")&&!r.endsWith("/."),"repository");
         }
+        if(tool==Tool.GITHUB_LIST_ISSUES)require(Arrays.asList("open","closed","all").contains(args.get("state")),"issue state");
+        if(tool==Tool.GITHUB_READ_FILE){require(args.get("ref").matches("[a-f0-9]{40}"),"immutable commit ref");validateGithubPath(args.get("path"));}
         if(args.containsKey("number"))require(args.get("number").matches("[1-9][0-9]{0,8}"),"issue number");
         if(args.containsKey("recipient"))require(args.get("recipient").matches("[A-Za-z0-9._%+!-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,63}")&&!args.get("recipient").contains(".."),"recipient");
         if(tool==Tool.SCREEN_ANALYZE_SELECTED)require(args.get("captureId").matches("[A-Za-z0-9_-]{1,64}"),"capture selection");
@@ -78,6 +83,11 @@ public final class AgentPlan {
             require(args.get("model").matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free"),"free model");
         }
         return new Action(tool,args);
+    }
+    static void validateGithubPath(String path) {
+        require(path!=null&&path.length()<=200&&!path.startsWith("/")&&!path.endsWith("/"),"file path");
+        String[] parts=path.split("/",-1);require(parts.length<=16,"file path");
+        for(String part:parts)require(part.length()>0&&part.length()<=80&&!part.equals(".")&&!part.equals("..")&&part.matches("[\\p{L}\\p{N}._ -]+"),"file path");
     }
     private static void require(boolean valid,String reason){if(!valid)throw new IllegalArgumentException("Invalid plan: "+reason);}
     private static final class Parser {
