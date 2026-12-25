@@ -173,7 +173,7 @@ public final class OpenRouterPkce implements AutoCloseable {
             }
             String code=params.get("code");
             if(params.size()!=2 || !same(state,params.get("state")) || code==null ||
-                    !code.matches("[A-Za-z0-9._~+/-=]{1,2048}"))return null;
+                    !code.matches("[-A-Za-z0-9._~+/=]{1,2048}"))return null;
             return code;
         }catch(Exception ignored){return null;}
     }

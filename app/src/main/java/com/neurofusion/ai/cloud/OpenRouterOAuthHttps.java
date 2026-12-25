@@ -39,7 +39,7 @@ public final class OpenRouterOAuthHttps implements OpenRouterPkce.Exchange {
             if(payload==null || payload.length()>4096)return false;
             JSONObject j=new JSONObject(payload);
             return j.length()==3 && j.get("code") instanceof String &&
-                j.getString("code").matches("[A-Za-z0-9._~+/-=]{1,2048}") &&
+                j.getString("code").matches("[-A-Za-z0-9._~+/=]{1,2048}") &&
                 j.get("code_verifier") instanceof String &&
                 j.getString("code_verifier").matches("[A-Za-z0-9_-]{43}") &&
                 "S256".equals(j.get("code_challenge_method"));
