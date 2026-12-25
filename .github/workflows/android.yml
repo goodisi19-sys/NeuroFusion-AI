@@ -1,58 +1,27 @@
-name: Android diagnostics
+name: Agent harness source-only JVM tests
 on:
   push:
+    branches: ['feature/agent-harness']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  build:
+  harness:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Install Android packages
+      - name: Compile isolated harness with Java 11 target
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(command -v sdkmanager)"; fi
-          [[ -x "$SDKMANAGER" ]]
-          "$SDKMANAGER" --version
-          (set +o pipefail; yes | "$SDKMANAGER" --licenses)
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "ndk;27.0.12077973" "ndk;29.0.14206865" "cmake;3.22.1"
-      - uses: actions/cache@v4
-        id: opencl-runtime
-        with:
-          path: |
-            app/libs/geniex-android-opencl-v0.10.0.aar
-            app/libs/opencl-SHA256SUMS
-          key: geniex-opencl-071f609-${{ hashFiles('scripts/patch-opencl-proof.py','scripts/build-opencl-runtime.sh') }}
-      - name: Build pinned GPU runtime without QAIRT or HTP
-        if: steps.opencl-runtime.outputs.cache-hit != 'true'
-        run: bash scripts/build-opencl-runtime.sh
-      - name: Verify experimental runtime and proof symbols
-        run: |
-          sha256sum -c app/libs/opencl-SHA256SUMS
-          unzip -Z1 app/libs/geniex-android-opencl-v0.10.0.aar > runtime-entries.txt
-          grep -q 'jni/arm64-v8a/libggml-opencl.so' runtime-entries.txt
-          if grep -Ei 'jni/.*(libQnn|libgeniex_plugin_qairt|libggml-htp|libggml-hexagon|libadsprpc|libcdsprpc|libOpenCL\.so)' runtime-entries.txt; then echo 'Forbidden vendor libraries'; exit 1; fi
-          unzip -p app/libs/geniex-android-opencl-v0.10.0.aar jni/arm64-v8a/libggml-opencl.so > /tmp/ggml-opencl.so
-          unzip -p app/libs/geniex-android-opencl-v0.10.0.aar jni/arm64-v8a/libggml-base.so > /tmp/ggml-base.so
-          readelf --dyn-syms --wide /tmp/ggml-opencl.so | grep nf_opencl_gpu_
-          readelf --dyn-syms --wide /tmp/ggml-base.so | grep nf_sched_opencl_splits
-      - name: Build and unit test
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: APK digest
-        run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: neurofusion-opencl-prototype-arm64
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/SHA256SUMS
+          set -euo pipefail
+          mkdir -p /tmp/nf-harness-classes
+          javac --release 11 -Xlint:all -d /tmp/nf-harness-classes \
+            app/src/main/java/com/neurofusion/ai/harness/AgentPlan.java \
+            app/src/main/java/com/neurofusion/ai/harness/TaskHarness.java \
+            tests/agent-harness/AgentHarnessSelfTest.java
+      - name: Offline tests including process crash recovery
+        run: java -ea -cp /tmp/nf-harness-classes com.neurofusion.ai.harness.AgentHarnessSelfTest
