@@ -5,13 +5,13 @@ Run zipalign and apksigner afterward using the existing private signing key.
 """
 import argparse, hashlib, pathlib, re, shutil, zipfile
 
-ASSET="assets/models/Qwen3.5-2B-Q4_0.gguf"
-BYTES=1214873856
-SHA="cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1"
+ASSET="assets/models/Qwen3-4B-Instruct-2507-Q3_K_S.gguf"
+BYTES=1886997600
+SHA="0ce20058cc0ed6b6c9213bb383589327e458c12ffce0842fc96867042d669c75"
 REQUIRED={"AndroidManifest.xml","classes.dex","lib/arm64-v8a/libgeniex.so",
            "lib/arm64-v8a/libllama.so","lib/arm64-v8a/libggml-cpu.so",
-           "lib/arm64-v8a/libneuroprobe.so","assets/licenses/Qwen3.5-2B-APACHE-2.0",
-           "assets/licenses/Qwen3.5-2B-NOTICE"}
+           "lib/arm64-v8a/libneuroprobe.so","assets/licenses/Qwen3-4B-Instruct-2507-APACHE-2.0",
+           "assets/licenses/Qwen3-4B-Instruct-2507-NOTICE"}
 SIG=re.compile(r"^META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC)|SIG-[^/]+)$",re.I)
 LIMIT=2**31
 def checksum(f):

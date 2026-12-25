@@ -8,14 +8,14 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 enum class ModelRole { MAIN, DRAFT, EMBEDDING }
-data class BundledModel(val id:String,val role:ModelRole,val asset:String,val bytes:Long,val sha256:String) {
+data class BundledModel(val id:String,val role:ModelRole,val asset:String,val bytes:Long,val sha256:String,val context:Int=LocalPolicy.CONTEXT) {
     val fileName get() = "bundled-$id-${sha256.take(16)}.gguf"
 }
 object BundledModels {
     // Additional roles remain absent until separately evaluated and shipped.
-    val registry = listOf(BundledModel("qwen35-2b-q4_0", ModelRole.MAIN,
-        "models/Qwen3.5-2B-Q4_0.gguf",1214873856L,
-        "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1"))
+    val registry = listOf(BundledModel("qwen3-4b-instruct-2507-q3_k_s", ModelRole.MAIN,
+        "models/Qwen3-4B-Instruct-2507-Q3_K_S.gguf",1886997600L,
+        "0ce20058cc0ed6b6c9213bb383589327e458c12ffce0842fc96867042d669c75",context=1024))
     private const val RESERVE = 512L*1024*1024
     private fun hex(bytes:ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
     private fun marker(file:File)=File(file.parentFile,file.name+".verified")

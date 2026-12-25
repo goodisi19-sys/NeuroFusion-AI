@@ -39,6 +39,7 @@ class ChatActivity : Activity() {
     private var latestProof=""
     private val testReport by lazy { TestReport(filesDir) }
     private var loadedModelFile:File?=null
+    private var loadedContext=LocalPolicy.CONTEXT
     private var testHashing=false
     private lateinit var modePicker: Spinner
     private var selectedMode=AdaptiveRouter.Mode.LOCAL_ONLY
@@ -90,7 +91,7 @@ class ChatActivity : Activity() {
         ui.space(root,12)
         val panel = ui.card()
         panel.addView(ui.caption("МОДЕЛЬ  /  CPU · GPU"))
-        status = ui.body(if(hasBundle()) "Встроенная Qwen3.5 2B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Тестовая сборка без модели").also {
+        status = ui.body(if(hasBundle()) "Встроенная Qwen3 4B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Тестовая сборка без модели").also {
             it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             it.maxLines = 4
             it.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -129,7 +130,7 @@ class ChatActivity : Activity() {
         }.also { it.contentDescription = "Удалить локальную копию GGUF" }
         if(hasBundle()) {
             val bundleRow = row(panel)
-            button("Встроенная Qwen3.5 2B",bundleRow){ launchOperation {
+            button("Встроенная Qwen3 4B",bundleRow){ launchOperation {
                 modelPrefs.edit().putBoolean("imported",false).apply(); load()
             } }
         }
@@ -148,7 +149,7 @@ class ChatActivity : Activity() {
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
                         1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
-                        2 -> { val msg = listOf("GenieX-LICENSE","Qwen3.5-2B-NOTICE","Qwen3.5-2B-APACHE-2.0").joinToString("\n\n"){name -> assets.open("licenses/"+name).bufferedReader().use{it.readText()}}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("Лицензии").setMessage(msg).setPositiveButton("ОК",null).show(); true }
+                        2 -> { val msg = listOf("GenieX-LICENSE","Qwen3-4B-Instruct-2507-NOTICE","Qwen3-4B-Instruct-2507-APACHE-2.0").joinToString("\n\n"){name -> assets.open("licenses/"+name).bufferedReader().use{it.readText()}}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("Лицензии").setMessage(msg).setPositiveButton("ОК",null).show(); true }
                         3 -> { if(latestProof.isNotBlank()) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,latestProof),"Отчёт")); else Toast.makeText(this@ChatActivity,"Нет выполненного теста",Toast.LENGTH_SHORT).show(); true }
                         4 -> { if(active == null) startActivity(Intent(this@ChatActivity, com.neurofusion.ai.cloud.CloudActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
                         5 -> { chooseTest(); true }
@@ -294,14 +295,23 @@ class ChatActivity : Activity() {
         modelPrefs.edit().putBoolean("imported",true).apply()
         status.text="GGUF импортирован. Нажмите «Загрузить»."
     }
+    private fun requireAvailableRam(modelBytes:Long){
+        val mi=ActivityManager.MemoryInfo();getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
+        val needed=(modelBytes+LocalPolicy.RAM_HEADROOM+1048575)/1048576
+        require(!mi.lowMemory && LocalPolicy.canLoad(modelBytes,mi.availMem)){
+            "Недостаточно свободной ОЗУ: ${mi.availMem/1048576} МБ, требуется около $needed МБ. Закройте ненужные приложения вручную и нажмите «Загрузить» снова."
+        }
+    }
     private suspend fun load(){
         val request=selectedRoute
         status.text="Загрузка: "+request+" (явный маршрут, без авто-fallback)"
         require(thermal<3){"Телефон перегрет"}
         closeModel()
         val chosen = selectedModelFile()
-        if (!useImported() && hasBundle()) {
-            val descriptor = bundledPrimary()
+        val descriptor=if(!useImported() && hasBundle()) bundledPrimary() else null
+        val requestedContext=descriptor?.context ?: LocalPolicy.CONTEXT
+        if(descriptor!=null) requireAvailableRam(descriptor.bytes)
+        if (descriptor!=null) {
             preparingBundle=true; refresh()
             try {
                 status.text="Подготовка встроенной модели…"
@@ -322,24 +332,24 @@ class ChatActivity : Activity() {
             } finally { preparingBundle=false; refresh() }
         }
         require(chosen.isFile){"Встроенная модель отсутствует в этой тестовой сборке. Импортируйте GGUF."}
-        val mi=ActivityManager.MemoryInfo(); getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
-        require(!mi.lowMemory && LocalPolicy.canLoad(chosen.length(), mi.availMem)){"Недостаточно свободной ОЗУ: ${mi.availMem/1048576} МБ. Выберите меньшую GGUF (например 0.6–2B Q4)."}
+        requireAvailableRam(chosen.length())
         var candidate:LlmWrapper?=null
         try{
             withContext(Dispatchers.IO){
                 android.system.Os.setenv("GGML_SCHED_DEBUG","0",true)
                 GenieXSdk.getInstance().init(applicationContext)
+                requireAvailableRam(chosen.length())
                 val threads=Runtime.getRuntime().availableProcessors().coerceIn(1,6)
                 candidate=LlmWrapper.builder().llmCreateInput(LlmCreateInput(
-                    model_path=chosen.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
+                    model_path=chosen.absolutePath,config=ModelConfig(nCtx=requestedContext,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
                     runtime_id="llama_cpp",compute_unit=LocalPolicy.route(request))).build().getOrThrow()
             }
-            model=checkNotNull(candidate);candidate=null;modelRoute=request;loadedModelFile=chosen
-            history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст 2048"; output.text=""
+            model=checkNotNull(candidate);candidate=null;modelRoute=request;loadedModelFile=chosen;loadedContext=requestedContext
+            history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст $loadedContext"; output.text=""
         } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
     }
     private suspend fun closeModel(){
-        val old=model;model=null;loadedModelFile=null;history.clear();testReport.invalidate()
+        val old=model;model=null;loadedModelFile=null;loadedContext=LocalPolicy.CONTEXT;history.clear();testReport.invalidate()
         if(old!=null) withContext(NonCancellable+Dispatchers.IO){old.close()}
     }
     private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null)=coroutineScope {
@@ -418,7 +428,7 @@ class ChatActivity : Activity() {
                         put("expected_json",test.expected?:org.json.JSONObject.NULL)
                         put("requested_backend",request);put("actual_backend",if(testProven)"gpu_compute_proven" else if(request=="cpu")"cpu_requested" else "unknown")
                         put("gpu_deltas",org.json.JSONArray(testDelta));put("npu_verified",false)
-                        put("max_tokens",LocalPolicy.MAX_OUTPUT);put("context",LocalPolicy.CONTEXT);put("sampler","SDK default (not explicitly overridden)")
+                        put("max_tokens",LocalPolicy.MAX_OUTPUT);put("context",loadedContext);put("sampler","SDK default (not explicitly overridden)")
                         put("status",if(stopping)"cancelled" else if(testError!=null)"error" else if(completed)"completed" else "incomplete")
                         put("error_type",testError?:org.json.JSONObject.NULL);put("stop_reason",p?.stopReason?:org.json.JSONObject.NULL)
                         put("wall_ms",SystemClock.elapsedRealtime()-started);put("first_fragment_ms",first?:org.json.JSONObject.NULL)

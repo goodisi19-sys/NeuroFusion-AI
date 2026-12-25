@@ -1,3 +1,0 @@
-Qwen3.5-2B by Qwen / Alibaba Cloud. Source model: https://huggingface.co/Qwen/Qwen3.5-2B (Apache-2.0).
-Quantized GGUF derivative by Unsloth: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0), Q4_0 quantization. Revision f6d5376be1edb4d416d56da11e5397a961aca8ae.
-Only text model weights are bundled; no multimodal projector. The model was quantized upstream and is not modified here. See accompanying Apache-2.0 license and upstream model card.

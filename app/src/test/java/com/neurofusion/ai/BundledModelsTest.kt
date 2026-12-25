@@ -9,6 +9,20 @@ class BundledModelsTest {
     private val spec=BundledModel("fixture",ModelRole.MAIN,"fixture.gguf",bytes.size.toLong(),
        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)})
     private fun withDir(run:(File)->Unit){val d=Files.createTempDirectory("models").toFile();try{run(d)}finally{d.deleteRecursively()}}
+    @Test fun pinnedPrimaryAndMemory(){
+        val m=BundledModels.registry.single()
+        assertEquals(ModelRole.MAIN,m.role)
+        assertEquals("qwen3-4b-instruct-2507-q3_k_s",m.id)
+        assertEquals("models/Qwen3-4B-Instruct-2507-Q3_K_S.gguf",m.asset)
+        assertEquals(1886997600L,m.bytes)
+        assertEquals("0ce20058cc0ed6b6c9213bb383589327e458c12ffce0842fc96867042d669c75",m.sha256)
+        assertEquals(1024,m.context)
+        assertEquals(2048,spec.context)
+        assertTrue(LocalPolicy.canLoad(m.bytes,3276910592L))
+        assertTrue(LocalPolicy.canLoad(m.bytes,m.bytes+LocalPolicy.RAM_HEADROOM))
+        assertFalse(LocalPolicy.canLoad(m.bytes,m.bytes+LocalPolicy.RAM_HEADROOM-1))
+        assertFalse(LocalPolicy.canLoad(m.bytes,3200000000L))
+    }
     @Test fun validInstallAndReuse(){withDir{ d ->
         val f=File(d,spec.fileName);var opens=0
         repeat(2){BundledModels.install(spec,f,{opens++;bytes.inputStream()},{Long.MAX_VALUE})}
