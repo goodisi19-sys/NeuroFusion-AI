@@ -17,3 +17,6 @@
 
 ## CI run #1
 Setup succeeded, Android packages installation failed. Job log endpoint returned BlobNotFound, so cause unconfirmed. Updated package installation: absolute SDK manager path, explicit license acceptance, sdk_root. Added window insets and compatible text share. Re-run required.
+
+## CI run #2
+Android SDK setup and Java compile succeeded; CPU unit test task completed. Native compilation failed: NNAPI header belongs under android/NeuralNetworks.h, fixed include. APK not yet delivered.
