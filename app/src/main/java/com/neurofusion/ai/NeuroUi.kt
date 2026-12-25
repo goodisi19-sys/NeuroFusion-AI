@@ -12,7 +12,7 @@ import android.view.WindowInsets
 import android.widget.*
 
 /** Presentation-only primitives; no model, backend or policy dependencies. */
-internal class NeuroUi(private val activity: Activity) {
+class NeuroUi(private val activity: Activity) {
     var onImeVisibility: ((Boolean) -> Unit)? = null
     fun dp(value: Int) = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
     private fun color(id: Int) = activity.getColor(id)

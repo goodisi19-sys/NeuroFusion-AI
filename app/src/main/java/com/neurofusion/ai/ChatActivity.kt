@@ -112,11 +112,13 @@ class ChatActivity : Activity() {
                 menu.add(0,1,0,"Диагностика устройства")
                 menu.add(0,2,1,"Лицензии движка")
                 menu.add(0,3,2,"Отчёт теста CPU / GPU")
+                menu.add(0,4,3,"Облако (вручную)")
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
                         1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
                         2 -> { val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this@ChatActivity).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show(); true }
                         3 -> { if(latestProof.isNotBlank()) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,latestProof),"Отчёт")); else Toast.makeText(this@ChatActivity,"Нет выполненного теста",Toast.LENGTH_SHORT).show(); true }
+                        4 -> { if(active == null) startActivity(Intent(this@ChatActivity, com.neurofusion.ai.cloud.CloudActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
                         else -> false
                     }
                 }

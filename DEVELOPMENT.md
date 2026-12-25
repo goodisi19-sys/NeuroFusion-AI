@@ -46,3 +46,6 @@ Android SDK 37; QTI SM8750; 8 CPU; RAM 11,661,385,728 B; initially available 3,6
 - Runtime verification rejects QAIRT, HTP, proprietary OpenCL and RPC libraries in AAR. Android device libOpenCL declared by upstream manifest; physical test required. NPU remains explicitly unavailable in this prototype, not a conclusion about hardware.
 - CI source runtime build pending; no hardware claims. Device proof report includes requested mode, deltas, metrics and thermal state only.
 - Isolated GPU source branch CI #16 passed. Integration keeps validated UI and benchmark suite; physical Adreno inference proof pending.
+
+## Integration: manual free OpenRouter
+- Separate cloud adapter CI #30 passed; merged strict opt-in cloud screen, key vault, quota policy and tests. Local inference UI never routes automatically. Android manifest now allows INTERNET and ACCESS_NETWORK_STATE for the explicit cloud screen; cleartext disabled. Real API credentials/network inference have not been tested. Source-built OpenCL and benchmark suite remain unchanged.
