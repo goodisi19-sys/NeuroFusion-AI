@@ -35,7 +35,7 @@ jobs:
           curl --retry 3 --fail --location --silent --show-error "$URL/$ASSET" -o "app/libs/$ASSET"
           curl --retry 3 --fail --location --silent --show-error "$URL/$ASSET.sha256" -o /tmp/runtime.sha
           SHA="$(awk 'NR==1 {print $1}' /tmp/runtime.sha)"
-          [[ "$SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$SHA" == "fb1ee78a004451e18a0a058153cab340d7ba5fccdc00c25143cd9315c4b3af30" ]]
           echo "$SHA  app/libs/$ASSET" | sha256sum -c -
           echo "Official CPU AAR SHA: $SHA"
           unzip -Z1 "app/libs/$ASSET" > runtime-entries.txt
