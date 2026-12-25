@@ -15,14 +15,14 @@ public final class MainActivity extends Activity {
  private Button run,share;
  private volatile String report="";
  @Override public void onCreate(Bundle b){super.onCreate(b);
-  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,36,24,24);
+  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,36,24,24);root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(24+insets.getSystemWindowInsetLeft(),36+insets.getSystemWindowInsetTop(),24+insets.getSystemWindowInsetRight(),24+insets.getSystemWindowInsetBottom());return insets;});
   TextView title=new TextView(this);title.setText("NeuroFusion AI\nДиагностика устройства");title.setTextSize(24);root.addView(title);
   TextView note=new TextView(this);note.setText("Первый этап: проверка CPU, OpenGL ES и NNAPI. Не тест скорости LLM. NNAPI не доказывает физический NPU.");root.addView(note);
   run=new Button(this);run.setText("Начать тест");root.addView(run);
   share=new Button(this);share.setText("Поделиться отчётом JSON");share.setEnabled(false);root.addView(share);
   output=new TextView(this);output.setTextIsSelectable(true);output.setText("Готово к запуску");ScrollView scroll=new ScrollView(this);scroll.addView(output);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
   run.setOnClickListener(v->{run.setEnabled(false);share.setEnabled(false);output.setText("Выполняются проверки…");worker.execute(()->{String value=collect();runOnUiThread(()->{report=value;output.setText(value);run.setEnabled(true);share.setEnabled(true);});});});
-  share.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_TEXT,report);startActivity(Intent.createChooser(i,"Отчёт NeuroFusion"));});
+  share.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report);startActivity(Intent.createChooser(i,"Отчёт NeuroFusion"));});
  }
  private JSONObject resources() throws JSONException {
   ActivityManager am=(ActivityManager)getSystemService(ACTIVITY_SERVICE);ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();am.getMemoryInfo(mi);PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);

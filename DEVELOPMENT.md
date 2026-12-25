@@ -14,3 +14,6 @@
 - [MLC-LLM](https://github.com/mlc-ai/mlc-llm) Apache-2, Android GPU; [PocketOrca](https://github.com/PocketOrca/PocketOrca-LLM/blob/master/docs/RELEASE-NOTES-v1.4.3.en.md) MIT, MoE ускорение заявлено автором, не проверено здесь.
 - [HybridInference](https://github.com/HarvardMadSys/hybridInference) серверный проект; [LocalFirst](https://github.com/MasteraSnackin/LFO) hackathon prototype; AgentFlow неоднозначное название, не проверенный мобильный backend.
 - OpenRouter — только явные free IDs и нулевая цена, без платного fallback; Gemini/Groq — проверять фактический free-tier аккаунта, fail closed. Ни один облачный адаптер пока не подключён.
+
+## CI run #1
+Setup succeeded, Android packages installation failed. Job log endpoint returned BlobNotFound, so cause unconfirmed. Updated package installation: absolute SDK manager path, explicit license acceptance, sdk_root. Added window insets and compatible text share. Re-run required.
