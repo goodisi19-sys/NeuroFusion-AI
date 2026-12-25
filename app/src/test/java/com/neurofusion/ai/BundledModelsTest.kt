@@ -14,6 +14,14 @@ class BundledModelsTest {
         repeat(2){BundledModels.install(spec,f,{opens++;bytes.inputStream()},{Long.MAX_VALUE})}
         assertArrayEquals(bytes,f.readBytes());assertEquals(1,opens)
     }}
+    @Test fun changedFileInvalidatesMarker(){withDir{ d ->
+        val f=File(d,spec.fileName);var opens=0
+        BundledModels.install(spec,f,{opens++;bytes.inputStream()},{Long.MAX_VALUE})
+        val old=f.lastModified()
+        f.writeBytes(bytes.copyOf().also{it[10]=0});assertTrue(f.setLastModified(old+5000))
+        BundledModels.install(spec,f,{opens++;bytes.inputStream()},{Long.MAX_VALUE})
+        assertArrayEquals(bytes,f.readBytes());assertEquals(2,opens)
+    }}
     @Test fun rejectPartialAndCorrupt(){withDir{ d ->
         val f=File(d,spec.fileName)
         for(b in listOf(bytes.copyOf(20),bytes.copyOf().also{it[10]=0})){

@@ -18,6 +18,18 @@ object BundledModels {
         "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1"))
     private const val RESERVE = 512L*1024*1024
     private fun hex(bytes:ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun marker(file:File)=File(file.parentFile,file.name+".verified")
+    private fun markerValue(file:File,spec:BundledModel)="${spec.sha256}:${file.length()}:${file.lastModified()}"
+    private fun trustedMarker(file:File,spec:BundledModel)=file.isFile && file.length()==spec.bytes &&
+        runCatching { marker(file).readText()==markerValue(file,spec) }.getOrDefault(false)
+    private fun recordVerified(file:File,spec:BundledModel){
+        // App-private metadata only; missing or changed marker triggers a full digest.
+        val temp=File.createTempFile("verified-${spec.id}-",".partial",file.parentFile)
+        try{
+            temp.writeText(markerValue(file,spec))
+            Files.move(temp.toPath(),marker(file).toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+        }finally{temp.delete()}
+    }
     private fun verified(file:File, spec:BundledModel, checkpoint:()->Unit):Boolean {
         if (!file.isFile || file.length()!=spec.bytes) return false
         val md=MessageDigest.getInstance("SHA-256")
@@ -34,8 +46,10 @@ object BundledModels {
         require(dest.name==spec.fileName && spec.bytes>24 && spec.sha256.matches(Regex("[a-f0-9]{64}")))
         checkpoint()
         val parent=checkNotNull(dest.parentFile)
-        parent.listFiles()?.filter { it.name.startsWith("bundle-${spec.id}-") && it.name.endsWith(".partial") }?.forEach { it.delete() }
-        if(verified(dest,spec,checkpoint)) return dest
+        parent.listFiles()?.filter { (it.name.startsWith("bundle-${spec.id}-") || it.name.startsWith("verified-${spec.id}-")) && it.name.endsWith(".partial") }?.forEach { it.delete() }
+        if(trustedMarker(dest,spec)) return dest
+        if(verified(dest,spec,checkpoint)){recordVerified(dest,spec);return dest}
+        marker(dest).delete()
         require(usable() >= spec.bytes+RESERVE){"Недостаточно места для встроенной модели (нужно еще около ${(spec.bytes+RESERVE)/1048576} МБ)."}
         val temp=File.createTempFile("bundle-${spec.id}-", ".partial",parent)
         try {
@@ -59,6 +73,7 @@ object BundledModels {
             require(magic.contentEquals(byteArrayOf(71,71,85,70))){"Встроенная модель не GGUF"}
             checkpoint()
             Files.move(temp.toPath(),dest.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+            recordVerified(dest,spec)
             return dest
         } finally { temp.delete() }
     }
