@@ -1,12 +1,12 @@
-name: Agent harness source-only JVM tests
+name: Agent GitHub public source-only JVM tests
 on:
   push:
-    branches: ['feature/agent-harness']
+    branches: ['feature/agent-github-read']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  harness:
+  public-reader:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -15,13 +15,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Compile isolated harness with Java 11 target
+      - name: Fetch and verify small existing-app JVM dependencies
         run: |
           set -euo pipefail
-          mkdir -p /tmp/nf-harness-classes
-          javac --release 11 -Xlint:all -d /tmp/nf-harness-classes \
-            app/src/main/java/com/neurofusion/ai/harness/AgentPlan.java \
-            app/src/main/java/com/neurofusion/ai/harness/TaskHarness.java \
-            tests/agent-harness/AgentHarnessSelfTest.java
-      - name: Offline tests including process crash recovery
-        run: java -ea -cp /tmp/nf-harness-classes com.neurofusion.ai.harness.AgentHarnessSelfTest
+          mkdir -p /tmp/nf-deps /tmp/nf-classes
+          fetch() { curl --fail --location --silent --show-error --retry 2 "https://repo.maven.apache.org/maven2/$1" -o "/tmp/nf-deps/${1##*/}"; echo "$2  /tmp/nf-deps/${1##*/}" | sha256sum -c -; }
+          fetch org/json/json/20240303/json-20240303.jar 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+          fetch com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0
+          fetch com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar 67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412
+          fetch org/jetbrains/kotlin/kotlin-stdlib/1.9.10/kotlin-stdlib-1.9.10.jar 55e989c512b80907799f854309f3bc7782c5b3d13932442d0379d5c472711504
+      - name: Compile isolated harness and reader
+        run: |
+          javac --release 11 -Xlint:all -cp '/tmp/nf-deps/*' -d /tmp/nf-classes \
+            app/src/main/java/com/neurofusion/ai/harness/*.java \
+            tests/agent-harness/*.java
+      - name: Offline tests, no network to GitHub API
+        run: |
+          java -ea -cp '/tmp/nf-classes:/tmp/nf-deps/*' com.neurofusion.ai.harness.AgentHarnessSelfTest
+          java -ea -cp '/tmp/nf-classes:/tmp/nf-deps/*' com.neurofusion.ai.harness.GitHubPublicSelfTest
