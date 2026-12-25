@@ -67,6 +67,8 @@ class ChatActivity : Activity() {
         val third = row()
         button("Диагностика",third){ if(active == null) startActivity(Intent(this, MainActivity::class.java)) else Toast.makeText(this,"Сначала завершите операцию",Toast.LENGTH_SHORT).show() }
         button("Лицензии",third){ val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show() }
+        val cloudRow = row()
+        button("Облако (вручную)",cloudRow){ if(active == null) startActivity(Intent(this, com.neurofusion.ai.cloud.CloudActivity::class.java)) else Toast.makeText(this,"Сначала завершите операцию",Toast.LENGTH_SHORT).show() }
         output = TextView(this).also { it.setTextIsSelectable(true);it.textSize=16f }
         scroll = ScrollView(this).also { it.addView(output); root.addView(it,LinearLayout.LayoutParams(-1,0,1f)) }
         prompt = EditText(this).also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
