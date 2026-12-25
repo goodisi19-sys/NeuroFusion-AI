@@ -25,6 +25,12 @@ import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicLong
 
 class ChatActivity : Activity() {
+    private external fun gpuCounters(): LongArray
+    private var selectedRoute="cpu"
+    private var modelRoute="cpu"
+    private lateinit var backendPicker: Spinner
+    private var latestProof=""
+    init { System.loadLibrary("neuroprobe") }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var active: Job? = null
     private var stopJob: Job? = null
@@ -54,7 +60,9 @@ class ChatActivity : Activity() {
         }
         val header = TextView(this).also { it.text = "NeuroFusion AI • локальный чат"; it.textSize = 22f }
         root.addView(header)
-        status = TextView(this).also { it.text = "CPU • без интернета • выберите GGUF" }; root.addView(status)
+        status = TextView(this).also { it.text = "CPU / OpenCL • без интернета • выберите GGUF" }; root.addView(status)
+        backendPicker=Spinner(this).also { p -> p.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("CPU: эталон","GPU OpenCL: эксперимент"));p.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){selectedRoute=if(position==1)"gpu" else "cpu"}};root.addView(p) }
+        root.addView(TextView(this).also{it.text="NPU/HTP: не включён в эту сборку (проверка условий SDK)."})
         fun button(text: String, container: LinearLayout, action: () -> Unit): Button =
             Button(this).also { it.text = text; container.addView(it, LinearLayout.LayoutParams(0,-2,1f)); it.setOnClickListener { action() } }
         fun row() = LinearLayout(this).also { root.addView(it) }
@@ -66,6 +74,7 @@ class ChatActivity : Activity() {
         removeButton = button("Удалить GGUF",second){ android.app.AlertDialog.Builder(this).setMessage("Удалить только локальную копию модели из NeuroFusion?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){ _,_ -> launchOperation { closeModel(); withContext(Dispatchers.IO){check(!modelFile.exists() || modelFile.delete())};status.text="Копия удалена" } }.show() }
         val third = row()
         button("Диагностика",third){ if(active == null) startActivity(Intent(this, MainActivity::class.java)) else Toast.makeText(this,"Сначала завершите операцию",Toast.LENGTH_SHORT).show() }
+        button("Отчёт теста",third){if(latestProof.isNotBlank()) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,latestProof),"Отчёт"));else Toast.makeText(this,"Нет выполненного теста",Toast.LENGTH_SHORT).show()}
         button("Лицензии",third){ val msg = assets.open("licenses/GenieX-LICENSE").bufferedReader().use{it.readText()}; android.app.AlertDialog.Builder(this).setTitle("GenieX BSD-3").setMessage(msg).setPositiveButton("ОК",null).show() }
         output = TextView(this).also { it.setTextIsSelectable(true);it.textSize=16f }
         scroll = ScrollView(this).also { it.addView(output); root.addView(it,LinearLayout.LayoutParams(-1,0,1f)) }
@@ -78,6 +87,7 @@ class ChatActivity : Activity() {
     }
     private fun refresh() {
         val idle = active == null
+        backendPicker.isEnabled=idle && model==null
         importButton.isEnabled=idle
         loadButton.isEnabled=idle && modelFile.exists() && model==null
         unloadButton.isEnabled=idle && model!=null
@@ -136,7 +146,8 @@ class ChatActivity : Activity() {
         status.text="GGUF импортирован. Нажмите «Загрузить»."
     }
     private suspend fun load(){
-        status.text="Загрузка CPU-модели…"
+        val request=selectedRoute
+        status.text="Загрузка: "+request+" (явный маршрут, без авто-fallback)"
         require(modelFile.isFile)
         require(thermal<3){"Телефон перегрет"}
         closeModel()
@@ -145,14 +156,15 @@ class ChatActivity : Activity() {
         var candidate:LlmWrapper?=null
         try{
             withContext(Dispatchers.IO){
+                android.system.Os.setenv("GGML_SCHED_DEBUG","0",true)
                 GenieXSdk.getInstance().init(applicationContext)
                 val threads=Runtime.getRuntime().availableProcessors().coerceIn(1,6)
                 candidate=LlmWrapper.builder().llmCreateInput(LlmCreateInput(
-                    model_path=modelFile.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=0),
-                    runtime_id="llama_cpp",compute_unit=LocalPolicy.route())).build().getOrThrow()
+                    model_path=modelFile.absolutePath,config=ModelConfig(nCtx=LocalPolicy.CONTEXT,nThreads=threads,nThreadsBatch=threads,nBatch=512,nUBatch=128,nGpuLayers=if(request=="gpu") -1 else 0),
+                    runtime_id="llama_cpp",compute_unit=LocalPolicy.route(request))).build().getOrThrow()
             }
-            model=checkNotNull(candidate);candidate=null
-            history.clear();status.text="CPU • модель загружена • контекст 2048"; output.text=""
+            model=checkNotNull(candidate);candidate=null;modelRoute=request
+            history.clear();status.text=modelRoute+" • модель загружена; физические вычисления ещё не подтверждены • контекст 2048"; output.text=""
         } finally {candidate?.let{ withContext(NonCancellable+Dispatchers.IO){it.close()} }}
     }
     private suspend fun closeModel(){
@@ -162,7 +174,8 @@ class ChatActivity : Activity() {
     private suspend fun generate(text:String)=coroutineScope {
         val engine=checkNotNull(model)
         require(thermal<3){"Высокая температура"}
-        status.text="CPU • генерация…"
+        val request=modelRoute
+        status.text=request+" • генерация; GPU не считается доказанным до отчёта"
         output.append("\nВы: "+text+"\nИИ: ")
         val answer=StringBuilder()
         val pss=AtomicLong(Debug.getPss())
@@ -172,6 +185,8 @@ class ChatActivity : Activity() {
         var completed=false
         var first:Long?=null
         val started=SystemClock.elapsedRealtime()
+        val counterBefore=withContext(Dispatchers.IO){gpuCounters()}
+        var profile:com.geniex.sdk.bean.ProfilingData?=null
         try {
             check(engine.reset()==0){"Не удалось сбросить контекст"}
             val recent=history.takeLast(4).toMutableList()
@@ -189,11 +204,19 @@ class ChatActivity : Activity() {
                         is LlmStreamResult.Error -> throw event.throwable
                         is LlmStreamResult.Completed -> {
                             completed=true
-                            val p=event.profile
-                            status.text=String.format(java.util.Locale.US,"CPU • SDK TTFT %.1f мс • %.2f ток/с • %d токенов • PSS пик (опрос) %.1f МБ • thermal %d • %s",p.ttftMs,p.decodingSpeed,p.generatedTokens,pss.get()/1024.0,thermal,p.stopReason)
+                            profile=event.profile
                         }
                     }
                 }
+            val after=withContext(Dispatchers.IO){gpuCounters()}
+            val proven=request=="gpu" && completed && LocalPolicy.gpuProof(counterBefore,after)
+            val delta=if(counterBefore.size==3 && after.size==3) after.indices.map{if(counterBefore[it]<0||after[it]<counterBefore[it])-1 else after[it]-counterBefore[it]} else emptyList()
+            val p=profile
+            val verdict=if(request=="cpu") "CPU requested" else if(proven) "GPU validated: OpenCL kernels + sync + scheduler split" else "GPU NOT PROVEN — reject benchmark; no CPU fallback requested"
+            latestProof=verdict+"; request="+request+"; deltas(gpuKernels,syncs,splits)="+delta+"; generated="+(p?.generatedTokens?:0)+"; TTFT_ms="+(p?.ttftMs?:-1)+"; tok_per_sec="+(p?.decodingSpeed?:-1)+"; peak_sampled_PSS_KiB="+pss.get()+"; thermal="+thermal+"; completed="+completed
+            android.util.Log.i("NeuroFusionProof",latestProof)
+            if(p!=null)status.text=latestProof
+            if(request=="gpu" && !proven){output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
             if(completed && !stopping && answer.isNotBlank()){
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
