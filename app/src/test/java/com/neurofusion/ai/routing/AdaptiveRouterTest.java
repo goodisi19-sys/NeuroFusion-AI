@@ -154,7 +154,8 @@ public final class AdaptiveRouterTest {
     private boolean paidCatalog,loseNetworkAfterCatalog;
     private int keyReads;
     private String sentBody;
-    private OpenRouterAssist bridge() {
+    private OpenRouterAssist bridge() { return bridge(false); }
+    private OpenRouterAssist bridge(boolean preload) {
         OpenRouterClient client=new OpenRouterClient(()->100_000L,(method,endpoint,key,body,abort)->{
             endpoints.add(endpoint);
             if(OpenRouterClient.MODELS.equals(endpoint)) {
@@ -165,6 +166,7 @@ public final class AdaptiveRouterTest {
             assertEquals(OpenRouterClient.CHAT,endpoint);sentBody=body;
             return new OpenRouterClient.Response(200,ANSWER,0);
         },new Ledger());
+        if(preload){client.setEnabled(true,true);assertEquals(OpenRouterClient.Code.OK,client.refreshCatalog(true).code);}
         return new OpenRouterAssist(client,()->{keyReads++;return new OpenRouterAssist.Credentials(KEY,"account");});
     }
     @Test public void realBridgeUsesExistingStrictClientAndNoLocalData() throws Exception {
@@ -175,6 +177,17 @@ public final class AdaptiveRouterTest {
         JSONObject json=new JSONObject(sentBody);
         assertEquals(P,json.getJSONArray("messages").getJSONObject(0).getString("content"));
         assertFalse(sentBody.contains("Локально"));assertEquals("Cloud answer",answer.answer);assertEquals(1,keyReads);
+    }
+    @Test public void preverifiedCatalogueDoesNotRepeatMetadataGet() {
+        AdaptiveRouter r=new AdaptiveRouter(local,bridge(true),()->net);
+        assertEquals(AdaptiveRouter.Source.CLOUD_LOCALLY_CHECKED,r.run(new AdaptiveRouter.Request(P,AdaptiveRouter.Mode.AUTO,M,consent()),cancel).source);
+        assertEquals(java.util.Arrays.asList(OpenRouterClient.MODELS,OpenRouterClient.KEY,OpenRouterClient.CHAT),endpoints);
+    }
+    @Test public void easyAutoNeedsNoDiscoveryOrCredentialRead() {
+        local.draft=EASY;assertFalse(AdaptiveRouter.needsAssistance(P,EASY));assertTrue(AdaptiveRouter.needsAssistance(P,D));
+        AdaptiveRouter r=new AdaptiveRouter(local,bridge(),()->net);
+        assertEquals(AdaptiveRouter.Reason.LOCAL_SUFFICIENT,r.run(new AdaptiveRouter.Request(P,AdaptiveRouter.Mode.AUTO,null,null),cancel).reason);
+        assertEquals(1,local.drafts);assertEquals(0,keyReads);assertTrue(endpoints.isEmpty());
     }
     @Test public void realBridgeNoConsentNoCredentialsNoMetadata() {
         AdaptiveRouter r=new AdaptiveRouter(local,bridge(),()->net);

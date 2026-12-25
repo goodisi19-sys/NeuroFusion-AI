@@ -210,6 +210,7 @@ public final class AdaptiveRouter {
     }
 
     /** Provisional heuristics, validate against held-out benchmark. Self-reported confidence is not calibrated. */
+    public static boolean needsAssistance(String prompt,String rawDraft) { return shouldAssist(prompt,Draft.parse(rawDraft)); }
     static boolean shouldAssist(String prompt,Draft d) {
         return d.answer.isEmpty() || d.needsAssist || d.complexity==Complexity.COMPLEX ||
                 d.confidence==Confidence.LOW || prompt.length()>1200;

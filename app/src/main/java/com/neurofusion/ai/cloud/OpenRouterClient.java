@@ -120,6 +120,8 @@ public final class OpenRouterClient {
         Long then=catalog.get(model);long now=clock.elapsedRealtimeMs();
         return then!=null && then>=0 && now>=then && now-then<=ZeroCostPolicy.PRICE_TTL_MS;
     }
+    /** Safe reuse of fresh, already verified public metadata within the same client. */
+    public synchronized boolean isFreshFreeModel(String model) { return enabled && exactFree(model) && freshModel(model); }
     static boolean exactFree(String model) {
         return model!=null && model.length()<=150 && model.matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free");
     }

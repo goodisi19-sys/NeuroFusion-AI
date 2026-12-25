@@ -40,10 +40,12 @@ public final class OpenRouterAssist implements AdaptiveRouter.Cloud {
             cancel.attach(stop);
             if(cancel.cancelled())return fail(OpenRouterClient.Code.CANCELLED);
             if(!AdaptiveRouter.online(network))return fail(OpenRouterClient.Code.OFFLINE);
-            OpenRouterClient.Result<List<String>> catalog=client.refreshCatalog(true);
-            if(cancel.cancelled())return fail(OpenRouterClient.Code.CANCELLED);
-            if(catalog.code!=OpenRouterClient.Code.OK)return fail(catalog.code);
-            if(catalog.value==null || !catalog.value.contains(model))return fail(OpenRouterClient.Code.MODEL_NOT_ALLOWED);
+            if(!client.isFreshFreeModel(model)){
+                OpenRouterClient.Result<List<String>> catalog=client.refreshCatalog(true);
+                if(cancel.cancelled())return fail(OpenRouterClient.Code.CANCELLED);
+                if(catalog.code!=OpenRouterClient.Code.OK)return fail(catalog.code);
+                if(catalog.value==null || !catalog.value.contains(model))return fail(OpenRouterClient.Code.MODEL_NOT_ALLOWED);
+            }
             if(!AdaptiveRouter.online(network))return fail(OpenRouterClient.Code.OFFLINE);
             if(cancel.cancelled())return fail(OpenRouterClient.Code.CANCELLED);
             // Original user prompt only: no local transcript, draft, history, third-party instructions.

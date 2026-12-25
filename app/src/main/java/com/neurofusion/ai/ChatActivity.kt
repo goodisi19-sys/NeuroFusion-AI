@@ -27,6 +27,7 @@ import kotlin.coroutines.resume
 import com.neurofusion.ai.routing.AdaptiveRouter
 import com.neurofusion.ai.routing.OpenRouterAssist
 import com.neurofusion.ai.cloud.CloudKeyVault
+import com.neurofusion.ai.cloud.FreeModelSelector
 import com.neurofusion.ai.cloud.OpenRouterClient
 import com.neurofusion.ai.cloud.AndroidCloudClient
 
@@ -39,6 +40,7 @@ class ChatActivity : Activity() {
     private lateinit var modePicker: Spinner
     private var selectedMode=AdaptiveRouter.Mode.LOCAL_ONLY
     private var hybridCancel:AdaptiveRouter.Cancel?=null
+    private var cloudMetadataApproved=false
     private var hybridDialog:android.app.AlertDialog?=null
     init { System.loadLibrary("neuroprobe") }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -378,64 +380,74 @@ class ChatActivity : Activity() {
         val token=AdaptiveRouter.Cancel()
         hybridCancel=token
         latestProof=""
-        var routeFallback=false
+        var client:OpenRouterClient?=null
         try {
-            // No prompt, history, credential or draft goes to the catalogue endpoint.
             val vault=CloudKeyVault(applicationContext)
             if(!networkValidated() || !vault.hasKey()){
-                routeFallback=true
                 status.text="Облако недоступно или не подключено; локально."
-            } else if(!confirmHybrid("Проверить бесплатные модели?",
-                    "Получим публичный каталог OpenRouter без текста запроса. Подтвердите бесплатный аккаунт без BYOK (сторонних ключей). Сам текст отправляется только после отдельного подтверждения.",
-                    "Проверить · без BYOK")) {
-                routeFallback=true
-            }
-            if(token.cancelled())return
-            if(routeFallback){ hybridCancel=null; generate(text); return }
-
-            status.text="Проверка бесплатного каталога…"
-            val catalogue=withContext(Dispatchers.IO){
-                val client=newCloudClient()
-                val stop=Runnable { client.setEnabled(false,false) }
-                token.attach(stop)
-                try{
-                    if(token.cancelled() || !networkValidated())emptyList()
-                    else {
-                        client.setEnabled(true,true)
-                        if(token.cancelled())emptyList() else {
-                            val result=client.refreshCatalog(true)
-                            if(result.code==OpenRouterClient.Code.OK)result.value ?: emptyList() else emptyList()
-                        }
-                    }
-                } finally { client.setEnabled(false,false);token.detach(stop) }
-            }
-            if(token.cancelled())return
-            val exactModel=catalogue.filter{it.matches(Regex("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free"))}.sorted().firstOrNull()
-            if(exactModel==null){
-                status.text="Бесплатная модель не подтверждена; локально."
                 hybridCancel=null;generate(text);return
             }
-            // Grant is exact, ephemeral and not minted until the user expressly accepts.
-            val disclosed=confirmHybrid("Разрешить облачную помощь?",
-                "Модель: "+exactModel+"\n\nТолько этот запрос может быть отправлен OpenRouter:\n\n"+text+
-                "\n\nЧерновик, история и результат локальной проверки не передаются. Автоматического платного перехода нет.", "Разрешить один запрос")
-            if(token.cancelled())return
-            if(!disclosed){hybridCancel=null;generate(text);return}
-            val grant=AdaptiveRouter.Disclosure.afterExplicitConfirmation(text,exactModel,true)
             output.append("\nВы: "+text+"\nИИ: ")
             status.text="Локальный черновик · проверяем задачу…"
-            val local=object:AdaptiveRouter.Local {
-                override fun draft(prompt:String,cancel:AdaptiveRouter.Cancel):String=runBlocking {
-                    structuredLocal(engine,AdaptiveRouter.DRAFT_SYSTEM,AdaptiveRouter.draftData(prompt),LocalPolicy.MAX_OUTPUT,cancel)
+            // One draft, before any metadata or disclosure. Cache only in this turn.
+            val rawDraft=withContext(Dispatchers.IO){
+                try { structuredLocal(engine,AdaptiveRouter.DRAFT_SYSTEM,AdaptiveRouter.draftData(text),LocalPolicy.MAX_OUTPUT,token) }
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){""}
+            }
+            if(token.cancelled())return
+            val consider=mode==AdaptiveRouter.Mode.CLOUD_ASSIST || AdaptiveRouter.needsAssistance(text,rawDraft)
+            var exactModel:String?=null
+            var grant:AdaptiveRouter.Disclosure?=null
+            if(consider && networkValidated()){
+                if(!cloudMetadataApproved) cloudMetadataApproved=confirmHybrid("Разрешить бесплатное облако?",
+                    "Получим публичный каталог OpenRouter без текста запроса. Подтвердите бесплатный аккаунт без BYOK (сторонних ключей). Сам текст отправляется только после отдельного подтверждения.",
+                    "Разрешаю · без BYOK")
+                if(token.cancelled())return
+                if(cloudMetadataApproved && networkValidated()){
+                    status.text="Проверка бесплатного каталога…"
+                    val c=newCloudClient()
+                    client=c
+                    val stop=Runnable { c.setEnabled(false,false) }
+                    token.attach(stop)
+                    val catalogue=withContext(Dispatchers.IO){
+                        try {
+                            if(token.cancelled() || !networkValidated())emptyList()
+                            else {
+                                c.setEnabled(true,true)
+                                if(token.cancelled())emptyList() else {
+                                    val result=c.refreshCatalog(true)
+                                    if(result.code==OpenRouterClient.Code.OK)result.value ?: emptyList() else emptyList()
+                                }
+                            }
+                        } finally { token.detach(stop) }
+                    }
+                    if(token.cancelled())return
+                    exactModel=FreeModelSelector.choose(catalogue,null)
+                    if(exactModel!=null){
+                        val disclosed=confirmHybrid("Разрешить облачную помощь?",
+                            "Модель: "+exactModel+"\n\nТолько этот запрос может быть отправлен OpenRouter:\n\n"+text+
+                            "\n\nЧерновик, история и результат локальной проверки не передаются. Автоматического платного перехода нет.", "Разрешить один запрос")
+                        if(token.cancelled())return
+                        if(disclosed) grant=AdaptiveRouter.Disclosure.afterExplicitConfirmation(text,exactModel,true)
+                    }
                 }
+            }
+            val local=object:AdaptiveRouter.Local {
+                override fun draft(prompt:String,cancel:AdaptiveRouter.Cancel)=rawDraft
                 override fun verify(prompt:String,localDraft:String,cloudAnswer:String,cancel:AdaptiveRouter.Cancel):String=runBlocking {
                     runOnUiThread { if(!closing && !cancel.cancelled())status.text="Локальная проверка ответа облака…" }
                     structuredLocal(engine,AdaptiveRouter.CHECK_SYSTEM,AdaptiveRouter.verificationData(prompt,localDraft,cloudAnswer),128,cancel)
                 }
             }
-            val cloud=OpenRouterAssist(newCloudClient()){
+            val bridge=client?.let { c -> OpenRouterAssist(c){
                 val credential=vault.read()
                 OpenRouterAssist.Credentials(credential.key,credential.accountRef)
+            } }
+            // No client exists in simple AUTO turns; defensive cloud port denies if called.
+            val cloud=AdaptiveRouter.Cloud { prompt, model, network, cancel ->
+                if(bridge==null) AdaptiveRouter.CloudOutcome.of(OpenRouterClient.Code.OFFLINE,"")
+                else bridge.assist(prompt,model,network,cancel)
             }
             val router=AdaptiveRouter(local,cloud,AdaptiveRouter.Network { networkValidated() })
             val result=withContext(Dispatchers.IO){router.run(AdaptiveRouter.Request(text,mode,exactModel,grant),token)}
@@ -453,10 +465,13 @@ class ChatActivity : Activity() {
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",result.answer))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
             }
-            // Adaptive quality is not a GPU benchmark; ordinary local run retains proof.
             status.text=label
             scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
-        } finally { if(hybridCancel===token)hybridCancel=null;hybridDialog?.dismiss();hybridDialog=null }
+        } finally {
+            client?.setEnabled(false,false)
+            if(hybridCancel===token)hybridCancel=null
+            hybridDialog?.dismiss();hybridDialog=null
+        }
     }
 
     /** Fresh context for each local structured pass. No simultaneous second model in memory. */
@@ -510,6 +525,7 @@ class ChatActivity : Activity() {
         stopJob=scope.launch { engine.stopStream().onFailure{if(!closing)status.text="Ошибка остановки: "+it.message} }
     }
     override fun onStop(){
+        cloudMetadataApproved=false
         hybridCancel?.let { it.cancel();active?.cancel() }
         super.onStop()
     }
