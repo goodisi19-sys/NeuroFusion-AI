@@ -18,7 +18,7 @@ public final class AgentPlan {
         SCREEN_ANALYZE_SELECTED(true,"captureId","purpose");
         public final boolean external;
         private final Set<String> fields;
-        Tool(boolean external,String... fields){this.external=external;this.fields=Set.of(fields);}
+        Tool(boolean external,String... fields){this.external=external;this.fields=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(fields)));}
     }
     public static final class Action {
         public final Tool tool;
@@ -41,7 +41,7 @@ public final class AgentPlan {
         d.update((byte)(n>>>24));d.update((byte)(n>>>16));d.update((byte)(n>>>8));d.update((byte)n);d.update(bytes);
     }
     public final List<Action> steps;
-    private AgentPlan(List<Action> steps){this.steps=List.copyOf(steps);}
+    private AgentPlan(List<Action> steps){this.steps=Collections.unmodifiableList(new ArrayList<>(steps));}
     public static AgentPlan parse(String json) {
         require(json!=null && json.length()<=MAX_JSON_BYTES && json.getBytes(StandardCharsets.UTF_8).length<=MAX_JSON_BYTES,"size");
         Parser p=new Parser(json);p.take('{');require(p.string().equals("steps"),"root");p.take(':');p.take('[');
@@ -57,7 +57,7 @@ public final class AgentPlan {
         for(Map.Entry<String,String> e:args.entrySet()){
             String key=e.getKey(),v=e.getValue();
             int max=key.equals("body")||key.equals("prompt")||key.equals("text")?2000:200;
-            require(v!=null && !v.isBlank() && v.length()<=max,"value");
+            require(v!=null && !v.trim().isEmpty() && v.length()<=max,"value");
             for(int i=0;i<v.length();i++){
                 char ch=v.charAt(i);
                 require(ch>=' ' || (key.equals("body")||key.equals("prompt")||key.equals("text")) && (ch=='\n'||ch=='\t'),"control");
