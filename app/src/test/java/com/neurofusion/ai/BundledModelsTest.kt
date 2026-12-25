@@ -28,6 +28,19 @@ class BundledModelsTest {
         repeat(2){BundledModels.install(spec,f,{opens++;bytes.inputStream()},{Long.MAX_VALUE})}
         assertArrayEquals(bytes,f.readBytes());assertEquals(1,opens)
     }}
+    @Test fun incrementalUpdateReusesExactVerifiedCache(){withDir{d ->
+        val f=File(d,spec.fileName)
+        BundledModels.install(spec,f,{bytes.inputStream()},{Long.MAX_VALUE})
+        BundledModels.install(spec,f,{error("Lean update has no asset")},{Long.MAX_VALUE})
+        assertArrayEquals(bytes,f.readBytes())
+        File(d,f.name+".verified").delete()
+        BundledModels.install(spec,f,{error("Asset not needed after successful rehash")},{Long.MAX_VALUE})
+        assertArrayEquals(bytes,f.readBytes())
+        f.writeBytes(bytes.copyOf().also{it[10]=0});File(d,f.name+".verified").delete()
+        try{BundledModels.install(spec,f,{error("Lean update has no asset")},{Long.MAX_VALUE});fail("accepted corrupt cache")}
+        catch(_:IllegalStateException){}
+        assertFalse(f.readBytes().contentEquals(bytes))
+    }}
     @Test fun changedFileInvalidatesMarker(){withDir{ d ->
         val f=File(d,spec.fileName);var opens=0
         BundledModels.install(spec,f,{opens++;bytes.inputStream()},{Long.MAX_VALUE})

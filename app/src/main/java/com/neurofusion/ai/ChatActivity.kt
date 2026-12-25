@@ -25,6 +25,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
+import com.neurofusion.ai.experience.ExperienceStore
+import com.neurofusion.ai.experience.MemoryPrompt
+import com.neurofusion.ai.experience.MemoryActivity
 import com.neurofusion.ai.routing.AdaptiveRouter
 import com.neurofusion.ai.routing.AdaptiveGrammar
 import com.neurofusion.ai.routing.OpenRouterAssist
@@ -64,7 +67,8 @@ class ChatActivity : Activity() {
     private var preparingBundle = false
     private val bundledRegistry = BundledModels.registry
     private fun bundledPrimary() = bundledRegistry.first { it.role == ModelRole.MAIN }
-    private fun hasBundle() = assets.list("models")?.contains(bundledPrimary().asset.substringAfterLast('/')) == true
+    private fun hasBundleAsset() = assets.list("models")?.contains(bundledPrimary().asset.substringAfterLast('/')) == true
+    private fun hasBundle() = hasBundleAsset() || File(filesDir,bundledPrimary().fileName).isFile
     private val modelPrefs get() = getSharedPreferences("localModelSelection", MODE_PRIVATE)
     private fun useImported() = modelFile.isFile && (!hasBundle() || modelPrefs.getBoolean("imported",false))
     private fun selectedModelFile() = if (useImported()) modelFile else File(filesDir,bundledPrimary().fileName)
@@ -98,7 +102,7 @@ class ChatActivity : Activity() {
         ui.space(root,12)
         val panel = ui.card()
         panel.addView(ui.caption("МОДЕЛЬ  /  CPU · GPU"))
-        status = ui.body(if(hasBundle()) "Встроенная Qwen3 4B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Тестовая сборка без модели").also {
+        status = ui.body(if(hasBundle()) "Встроенная Qwen3 4B · подготовка" else if(modelFile.isFile) "Локальная модель · подготовка" else "Сборка без модели · установите полную версию APK").also {
             it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             it.maxLines = 4
             it.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -154,6 +158,7 @@ class ChatActivity : Activity() {
                 menu.add(0,9,6,"Сравнить CPU / GPU автоматически")
                 menu.add(0,6,6,"Отправить журнал тестов")
                 menu.add(0,7,7,"Удалить журнал тестов")
+                menu.add(0,10,8,"Личная память (локально)")
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
                         1 -> { if(active == null) startActivity(Intent(this@ChatActivity, MainActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
@@ -165,6 +170,7 @@ class ChatActivity : Activity() {
                         7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
                         8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
                         9 -> { chooseComparison(); true }
+                        10 -> { if(active==null) startActivity(Intent(this@ChatActivity,MemoryActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show();true }
                         else -> false
                     }
                 }
@@ -197,7 +203,7 @@ class ChatActivity : Activity() {
         }
         prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
         val actions=row(root)
-        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
+        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text,allowMemory=true) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
         stopButton=button("Стоп",actions){ requestStop() }
         setContentView(root)
         root.requestApplyInsets()
@@ -403,7 +409,10 @@ class ChatActivity : Activity() {
                 withContext(Dispatchers.IO) {
                     val ctx=currentCoroutineContext()
                     var last=-1
-                    BundledModels.install(descriptor,chosen,{ assets.open(descriptor.asset) },
+                    BundledModels.install(descriptor,chosen,{
+                        require(hasBundleAsset()) { "Копия встроенной модели не прошла проверку. Установите полный APK с моделью." }
+                        assets.open(descriptor.asset)
+                    },
                         { filesDir.usableSpace },
                         { ctx.ensureActive(); check(thermal<3){"Телефон перегрет. Повторите загрузку после охлаждения."} },
                         { copied ->
@@ -416,7 +425,7 @@ class ChatActivity : Activity() {
                 }
             } finally { preparingBundle=false; refresh() }
         }
-        require(chosen.isFile){"Встроенная модель отсутствует в этой тестовой сборке. Импортируйте GGUF."}
+        require(chosen.isFile){"Модель отсутствует. Установите полную версию APK или импортируйте GGUF."}
         requireAvailableRam(chosen.length())
         var candidate:LlmWrapper?=null
         try{
@@ -437,7 +446,7 @@ class ChatActivity : Activity() {
         val old=model;model=null;loadedModelFile=null;loadedContext=LocalPolicy.CONTEXT;history.clear();testReport.invalidate()
         if(old!=null) withContext(NonCancellable+Dispatchers.IO){old.close()}
     }
-    private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null)=coroutineScope {
+    private suspend fun generate(text:String,test:TestReport.Case?=null,identity:TestReport.Identity?=null,allowMemory:Boolean=false)=coroutineScope {
         val engine=checkNotNull(model)
         require(thermal<3){"Высокая температура"}
         val request=modelRoute
@@ -464,7 +473,14 @@ class ChatActivity : Activity() {
             check(engine.reset()==0){"Не удалось сбросить контекст"}
             val recent=if(test!=null) mutableListOf<ChatMessage>() else history.takeLast(4).toMutableList()
             while(recent.sumOf{it.content.length}>1800 && recent.size>=2){recent.removeAt(0);recent.removeAt(0)}
-            val messages=(recent+ChatMessage("user",text)).toTypedArray()
+            val memory=if(allowMemory && test==null && comparisonId==null) withContext(Dispatchers.IO){
+                runCatching { MemoryPrompt.localContext(ExperienceStore.get(applicationContext),text,loadedContext,offline=true,test=false) }.getOrNull()
+            } else null
+            // Explicit offline-only memory. Do not mix it with history or any adaptive/cloud turn.
+            val messages=if(memory!=null){
+                output.append("[Локальная память: ${memory.count} подтверждённых записей]\n")
+                arrayOf(ChatMessage("system",MemoryPrompt.SYSTEM),ChatMessage("user",memory.data))
+            } else (recent+ChatMessage("user",text)).toTypedArray()
             val template=engine.applyChatTemplate(messages,null,false).getOrThrow()
             val maxTokens=if(comparisonId!=null)DeviceComparisonPlan.MAX_OUTPUT else LocalPolicy.MAX_OUTPUT
             engine.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=maxTokens))
@@ -492,7 +508,7 @@ class ChatActivity : Activity() {
             android.util.Log.i("NeuroFusionProof",latestProof)
             if(p!=null)status.text=latestProof
             if(request=="gpu" && !proven){output.append("\n[GPU не подтверждён: этот ответ не учитывается как GPU-бенчмарк]");return@coroutineScope}
-            if(test==null && completed && !stopping && answer.isNotBlank()){
+            if(test==null && completed && !stopping && answer.isNotBlank() && memory==null){
                 history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",answer.toString()))
                 while(history.size>4){history.removeAt(0);history.removeAt(0)}
             }

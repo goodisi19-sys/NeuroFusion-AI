@@ -69,3 +69,8 @@ Android SDK 37; QTI SM8750; 8 CPU; RAM 11,661,385,728 B; initially available 3,6
 - Adaptive structured draft/check only: trusted constant GBNF selects exact schema/fields/enums, samplerConfig seed 42. Retain strict JSON parse and conservative fallback; grammar constrains representation, not truth. SDK numeric sampler zero maps to runtime defaults; ordinary chat and test report remain SDK defaults (not desktop greedy). Device grammar execution not yet verified.
 
 - Auto CPU/GPU comparison: explicitly selected menu, same actual loaded model hash, same captured context, bounded real CPU and then GPU ru01 runs, no cloud or personal conversation data. Logs load time, actual route evidence, cancellation/thermal/RAM failure; restores CPU if possible without changing model preferences. Not a calibrated repeated benchmark; device result pending.
+
+## Isolated 0.4 memory and incremental update
+- 0.3 physical user report confirmed CPU/GPU working, correct JSON, Adreno evidence; 0.3 signed artifact untouched.
+- Integrated Experience Engine 6d4289f as explicit opt-in local memory editor; manual facts only, explicit verification, correction invalidates approval, rejection/forget/reset. Retrieval only ordinary local offline, bounded and untrusted-data role; no cloud, adaptive or test injection. Aggregate learning dormant pending evidence. Unit tests and physical verification separate.
+- Optional lean 0.4 upgrade path (versionCode 5): existing exact verified extracted model can survive in-place same-signer Android upgrade; missing/corrupt cache requires full APK. No fresh lean-release claim. Physical incremental install not verified.
