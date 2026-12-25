@@ -4,7 +4,7 @@ android {
  compileSdk 35
  ndkVersion '27.0.12077973'
  defaultConfig {
-  applicationId 'com.neurofusion.ai'
+  applicationId 'com.neurofusion.ai.next'
   minSdk 29
   targetSdk 35
   versionCode 5

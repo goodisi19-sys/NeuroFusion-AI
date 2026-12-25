@@ -60,6 +60,20 @@ jobs:
           javac --release 11 -cp '/tmp/nf-deps/*' -d /tmp/nf-classes app/src/main/java/com/neurofusion/ai/harness/*.java tests/agent-harness/*.java
           java -ea -cp '/tmp/nf-classes:/tmp/nf-deps/*' com.neurofusion.ai.harness.AgentHarnessSelfTest
           java -ea -cp '/tmp/nf-classes:/tmp/nf-deps/*' com.neurofusion.ai.harness.GitHubPublicSelfTest
+      - name: Verify next-package lean APK identity
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          test -x "$aapt"
+          "$aapt" dump badging "$apk" > app/build/outputs/apk/debug/APK-MANIFEST.txt
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > /tmp/neurofusion-manifest-tree.txt
+          grep -F "package: name='com.neurofusion.ai.next' versionCode='5'" app/build/outputs/apk/debug/APK-MANIFEST.txt
+          grep -F "launchable-activity: name='com.neurofusion.ai.ChatActivity'" app/build/outputs/apk/debug/APK-MANIFEST.txt
+          grep -F "native-code: 'arm64-v8a'" app/build/outputs/apk/debug/APK-MANIFEST.txt
+          grep -F 'com.neurofusion.ai"' /tmp/neurofusion-manifest-tree.txt
+          unzip -Z1 "$apk" > /tmp/neurofusion-apk-entries.txt
+          if grep -Ei '\.gguf$' /tmp/neurofusion-apk-entries.txt; then echo 'Lean APK unexpectedly has model weights'; exit 1; fi
       - name: APK digest
         run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -68,3 +82,4 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/SHA256SUMS
+            app/build/outputs/apk/debug/APK-MANIFEST.txt
