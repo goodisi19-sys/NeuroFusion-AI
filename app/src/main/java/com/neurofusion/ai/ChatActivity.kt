@@ -40,6 +40,11 @@ class ChatActivity : Activity() {
     private val testReport by lazy { TestReport(filesDir) }
     private var loadedModelFile:File?=null
     private var testHashing=false
+    private var autoBench=false
+    private var benchLoading=false
+    private var benchRestoring=false
+    private var comparisonId:String?=null
+    private var comparisonLoadMs:Long?=null
     private lateinit var modePicker: Spinner
     private var selectedMode=AdaptiveRouter.Mode.LOCAL_ONLY
     private var hybridCancel:AdaptiveRouter.Cancel?=null
@@ -143,6 +148,7 @@ class ChatActivity : Activity() {
                 menu.add(0,4,3,"Облако (вручную)")
                 menu.add(0,5,4,"Тестирование: проверочный промт")
                 menu.add(0,8,5,"Быстрый локальный тест (4 задачи)")
+                menu.add(0,9,6,"Сравнить CPU / GPU автоматически")
                 menu.add(0,6,6,"Отправить журнал тестов")
                 menu.add(0,7,7,"Удалить журнал тестов")
                 setOnMenuItemClickListener { item ->
@@ -155,6 +161,7 @@ class ChatActivity : Activity() {
                         6 -> { if(active==null) shareTests(); true }
                         7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
                         8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
+                        9 -> { chooseComparison(); true }
                         else -> false
                     }
                 }
@@ -228,6 +235,81 @@ class ChatActivity : Activity() {
             }
         }
     }
+    private fun chooseComparison(){
+        val loaded=loadedModelFile
+        if(active!=null || model==null || loaded==null || thermal>=3){
+            Toast.makeText(this,"Загрузите модель, завершите операции и дождитесь охлаждения",Toast.LENGTH_SHORT).show();return
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Одинаковая модель: CPU / GPU")
+            .setMessage("Два последовательных коротких локальных теста, без облака. Модель будет выгружена между режимами. Отчёт сохранится в журнале, затем восстановится CPU. При перегреве или недостатке памяти тест остановится.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runComparison()}.show()
+    }
+    private fun runComparison(){
+        val loaded=loadedModelFile?:return
+        if(active!=null || model==null || thermal>=3)return
+        val case=TestReport.cases.first { it.id=="ru01" }
+        val savedHistory=history.toList()
+        val savedTranscript=output.text.toString()
+        launchOperation(true){
+            autoBench=true
+            comparisonId=java.util.UUID.randomUUID().toString()
+            var identity:TestReport.Identity?=null
+            var restored=false
+            var changed=false
+            try {
+                status.text="Сравнение: SHA-256 фактически загруженной модели"
+                testHashing=true
+                val measured=try{runInterruptible(Dispatchers.IO){testReport.identity(loaded)}}finally{testHashing=false}
+                identity=measured
+                for(route in DeviceComparisonPlan.routes){
+                    if(!DeviceComparisonPlan.canContinue(stopping,closing,thermal))break
+                    changed=true
+                    benchLoading=true
+                    val t=SystemClock.elapsedRealtime()
+                    try {
+                        load(loaded,route)
+                        comparisonLoadMs=SystemClock.elapsedRealtime()-t
+                    } catch(e:CancellationException){throw e}
+                    catch(e:Throwable){
+                        saveComparisonStage(measured,route,"load_failed",e.javaClass.simpleName)
+                        break
+                    } finally {benchLoading=false}
+                    if(stopping || closing || thermal>=3){saveComparisonStage(measured,route,"skipped",null);break}
+                    try{generate(case.prompt,case,measured)}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Throwable){break} // generate logged failure in finally
+                }
+            } finally {
+                withContext(NonCancellable){
+                    if(changed && !closing){
+                        benchRestoring=true;benchLoading=true
+                        try{
+                            selectedRoute="cpu";backendPicker.setSelection(0)
+                            if(model!=null && modelRoute=="cpu" && loadedModelFile==loaded)restored=true
+                            else {
+                                closeModel()
+                                if(thermal<3){load(loaded,"cpu");restored=true}
+                            }
+                        } catch(_:Throwable){restored=false}
+                        finally{benchLoading=false;benchRestoring=false}
+                        output.text=savedTranscript
+                        history.clear();if(restored)history.addAll(savedHistory)
+                        status.text=if(restored)"Сравнение завершено или остановлено. CPU восстановлен; отправьте журнал." else "Сравнение завершено или остановлено. CPU не загружен: остудите устройство, затем нажмите «Загрузить»."
+                    }
+                    if(!closing)identity?.let{saveComparisonStage(it,"cpu",if(changed && restored)"cpu_restored" else if(changed)"cpu_restore_needed" else "unchanged",null)}
+                    comparisonId=null;comparisonLoadMs=null;autoBench=false;benchLoading=false;benchRestoring=false
+                }
+            }
+        }
+    }
+    private suspend fun saveComparisonStage(identity:TestReport.Identity,route:String,result:String,error:String?){
+        val row=org.json.JSONObject().apply{
+            put("type","llm_comparison_stage");put("comparison_id",comparisonId);put("timestamp_epoch_ms",System.currentTimeMillis())
+            put("model_sha256",identity.sha256);put("model_bytes",identity.bytes);put("requested_backend",route)
+            put("status",result);put("error_type",error?:org.json.JSONObject.NULL);put("available_ram_bytes",memoryAvailable());put("thermal",thermal)
+        }
+        try{withContext(Dispatchers.IO){testReport.record(row)}}catch(_:Exception){if(!closing)status.text="Не удалось сохранить этап сравнения"}
+    }
     private fun memoryAvailable():Long {
         val mi=ActivityManager.MemoryInfo();getSystemService(ActivityManager::class.java).getMemoryInfo(mi);return mi.availMem
     }
@@ -294,13 +376,13 @@ class ChatActivity : Activity() {
         modelPrefs.edit().putBoolean("imported",true).apply()
         status.text="GGUF импортирован. Нажмите «Загрузить»."
     }
-    private suspend fun load(){
-        val request=selectedRoute
+    private suspend fun load(exactFile:File?=null,exactRoute:String?=null){
+        val request=exactRoute?:selectedRoute
         status.text="Загрузка: "+request+" (явный маршрут, без авто-fallback)"
         require(thermal<3){"Телефон перегрет"}
         closeModel()
-        val chosen = selectedModelFile()
-        if (!useImported() && hasBundle()) {
+        val chosen = exactFile?:selectedModelFile()
+        if (exactFile==null && !useImported() && hasBundle()) {
             val descriptor = bundledPrimary()
             preparingBundle=true; refresh()
             try {
@@ -371,7 +453,8 @@ class ChatActivity : Activity() {
             while(recent.sumOf{it.content.length}>1800 && recent.size>=2){recent.removeAt(0);recent.removeAt(0)}
             val messages=(recent+ChatMessage("user",text)).toTypedArray()
             val template=engine.applyChatTemplate(messages,null,false).getOrThrow()
-            engine.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=LocalPolicy.MAX_OUTPUT))
+            val maxTokens=if(comparisonId!=null)DeviceComparisonPlan.MAX_OUTPUT else LocalPolicy.MAX_OUTPUT
+            engine.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=maxTokens))
                 .buffer(Channel.UNLIMITED).collect{ event ->
                     when(event){
                         is LlmStreamResult.Token -> {
@@ -410,6 +493,7 @@ class ChatActivity : Activity() {
                     val p=profile
                     val row=org.json.JSONObject().apply {
                         put("type","llm_local_test");put("timestamp_epoch_ms",startedWall)
+                        if(comparisonId!=null){put("comparison_id",comparisonId);put("backend_load_ms",comparisonLoadMs?:org.json.JSONObject.NULL)}
                         put("app_version",packageManager.getPackageInfo(packageName,0).versionName)
                         put("model_sha256",identity.sha256);put("model_bytes",identity.bytes)
                         val bundled=bundledRegistry.firstOrNull{ it.sha256==identity.sha256 && it.bytes==identity.bytes }
@@ -418,7 +502,7 @@ class ChatActivity : Activity() {
                         put("expected_json",test.expected?:org.json.JSONObject.NULL)
                         put("requested_backend",request);put("actual_backend",if(testProven)"gpu_compute_proven" else if(request=="cpu")"cpu_requested" else "unknown")
                         put("gpu_deltas",org.json.JSONArray(testDelta));put("npu_verified",false)
-                        put("max_tokens",LocalPolicy.MAX_OUTPUT);put("context",LocalPolicy.CONTEXT);put("sampler","SDK default (not explicitly overridden)")
+                        put("max_tokens",if(comparisonId!=null)DeviceComparisonPlan.MAX_OUTPUT else LocalPolicy.MAX_OUTPUT);put("context",LocalPolicy.CONTEXT);put("sampler","SDK default (not explicitly overridden)")
                         put("status",if(stopping)"cancelled" else if(testError!=null)"error" else if(completed)"completed" else "incomplete")
                         put("error_type",testError?:org.json.JSONObject.NULL);put("stop_reason",p?.stopReason?:org.json.JSONObject.NULL)
                         put("wall_ms",SystemClock.elapsedRealtime()-started);put("first_fragment_ms",first?:org.json.JSONObject.NULL)
@@ -607,6 +691,8 @@ class ChatActivity : Activity() {
         }
     }
     private fun requestStop(){
+        if(autoBench && benchRestoring){status.text="Восстановление CPU…";return}
+        if(autoBench && benchLoading){stopping=true;status.text="Отмена после завершения загрузки…";refresh();return}
         if(testHashing){active?.cancel(); status.text="Проверка модели отменена";return}
         hybridCancel?.let { token -> token.cancel(); active?.cancel(); status.text="Отмена…";return }
         if (preparingBundle) { active?.cancel(); status.text="Подготовка отменена. Нажмите «Загрузить» для повторной попытки."; return }
@@ -616,6 +702,7 @@ class ChatActivity : Activity() {
         stopJob=scope.launch { engine.stopStream().onFailure{if(!closing)status.text="Ошибка остановки: "+it.message} }
     }
     override fun onStop(){
+        if(autoBench && !benchRestoring)requestStop()
         cloudMetadataApproved=false
         if(testHashing)active?.cancel()
         hybridCancel?.let { it.cancel();active?.cancel() }
