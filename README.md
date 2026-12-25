@@ -23,4 +23,4 @@ Experimental general-purpose hybrid AI for Android, targeting Snapdragon 8 Elite
 ## Acceptance criteria
 Measure first-token latency, decode tokens/s, peak memory, sustained thermal performance, energy and blinded answer quality. Compare each optimization against a single-model baseline. Verify actual NPU execution with runtime profiling, not just hardware detection. Never label a mock backend as working inference. Check upstream repository existence, licenses and compatibility before adoption. Keep credentials out of Git.
 
-Status: initial design only; no APK or validated inference yet.
+Status (2026-12-25): diagnostic 0.1 and local CPU 0.2 APK built and tested on the target iQOO; CPU and Adreno compute probes verified, NNAPI exposed reference only. A 0.6B local model generated responses on-device, but quality is not accepted. No LLM performance benchmark, verified Hexagon inference or live cloud calls yet. Experimental OpenCL, benchmark, zero-cost routing and UI work continues in separate branches. See [DEVELOPMENT.md](DEVELOPMENT.md).
