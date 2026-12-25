@@ -13,7 +13,9 @@ public final class AgentPlan {
         GITHUB_CREATE_ISSUE(true,"repository","title","body"),
         MAIL_PREPARE_DRAFT(true,"recipient","subject","body"),
         MAIL_SEND(true,"recipient","subject","body"),
-        AI_DELEGATE_FREE(true,"provider","model","prompt");
+        AI_DELEGATE_FREE(true,"provider","model","prompt"),
+        ANDROID_SHARE_DRAFT(true,"text"),
+        SCREEN_ANALYZE_SELECTED(true,"captureId","purpose");
         public final boolean external;
         private final Set<String> fields;
         Tool(boolean external,String... fields){this.external=external;this.fields=Set.of(fields);}
@@ -54,11 +56,11 @@ public final class AgentPlan {
         require(args.keySet().equals(tool.fields),"arguments");
         for(Map.Entry<String,String> e:args.entrySet()){
             String key=e.getKey(),v=e.getValue();
-            int max=key.equals("body")||key.equals("prompt")?2000:200;
+            int max=key.equals("body")||key.equals("prompt")||key.equals("text")?2000:200;
             require(v!=null && !v.isBlank() && v.length()<=max,"value");
             for(int i=0;i<v.length();i++){
                 char ch=v.charAt(i);
-                require(ch>=' ' || (key.equals("body")||key.equals("prompt")) && (ch=='\n'||ch=='\t'),"control");
+                require(ch>=' ' || (key.equals("body")||key.equals("prompt")||key.equals("text")) && (ch=='\n'||ch=='\t'),"control");
                 if(Character.isHighSurrogate(ch)){
                     require(i+1<v.length() && Character.isLowSurrogate(v.charAt(++i)),"unicode");
                 }else require(!Character.isLowSurrogate(ch),"unicode");
@@ -70,6 +72,7 @@ public final class AgentPlan {
         }
         if(args.containsKey("number"))require(args.get("number").matches("[1-9][0-9]{0,8}"),"issue number");
         if(args.containsKey("recipient"))require(args.get("recipient").matches("[A-Za-z0-9._%+!-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,63}")&&!args.get("recipient").contains(".."),"recipient");
+        if(tool==Tool.SCREEN_ANALYZE_SELECTED)require(args.get("captureId").matches("[A-Za-z0-9_-]{1,64}"),"capture selection");
         if(tool==Tool.AI_DELEGATE_FREE){
             require(args.get("provider").equals("openrouter"),"provider");
             require(args.get("model").matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free"),"free model");
