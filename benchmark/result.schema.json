@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NeuroFusion Benchmark JSONL Row v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "case_id": {
+      "type": "string",
+      "pattern": "^(ru|logic|code)(0[1-9]|1[0-2])$"
+    },
+    "repeat": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "model_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runtime": {
+      "type": "string",
+      "minLength": 1
+    },
+    "config_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "corpus_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "backend_requested": {
+      "enum": [
+        "cpu",
+        "gpu",
+        "npu",
+        "hybrid"
+      ]
+    },
+    "backend_actual": {
+      "enum": [
+        "cpu",
+        "gpu",
+        "npu",
+        "hybrid",
+        "unknown"
+      ]
+    },
+    "fallback": {
+      "type": "boolean"
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error",
+        "cancelled",
+        "timeout",
+        "truncated"
+      ]
+    },
+    "answer": {
+      "type": "string"
+    },
+    "ttft_ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "exclusiveMinimum": 0
+    },
+    "elapsed_ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "exclusiveMinimum": 0
+    },
+    "decode_ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "exclusiveMinimum": 0
+    },
+    "peak_pss_mib": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "exclusiveMinimum": 0
+    },
+    "min_available_mib": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "output_tokens": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "input_tokens": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "energy_mwh": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "thermal_max": {
+      "enum": [
+        "none",
+        "light",
+        "moderate",
+        "severe",
+        "critical",
+        "emergency",
+        "shutdown",
+        null
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "case_id",
+    "repeat",
+    "model_id",
+    "model_sha256",
+    "device_id",
+    "runtime",
+    "config_id",
+    "corpus_sha256",
+    "backend_requested",
+    "backend_actual",
+    "fallback",
+    "synthetic",
+    "status",
+    "answer",
+    "ttft_ms",
+    "elapsed_ms",
+    "decode_ms",
+    "peak_pss_mib",
+    "min_available_mib",
+    "output_tokens",
+    "input_tokens",
+    "thermal_max"
+  ],
+  "additionalProperties": true
+}
