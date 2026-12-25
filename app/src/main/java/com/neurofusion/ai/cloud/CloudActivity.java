@@ -114,14 +114,14 @@ public final class CloudActivity extends Activity {
         status=new TextView(this);status.setText("Облако отключено. Ключ: "+(vault.hasKey()?"сохранён":"отсутствует"));root.addView(status);
         answer=new TextView(this);answer.setTextIsSelectable(true);answer.setSaveEnabled(false);
         ScrollView scroll=new ScrollView(this);scroll.addView(answer);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        enable.setOnCheckedChangeListener((b,v)->{
+        enable.setOnCheckedChangeListener((buttonView,v)->{
             if(v && busy){enable.setChecked(false);return;}
             boolean active=v && network();client.setEnabled(active,network());
             if(!active){models=Collections.emptyList();updateModels();show(v?"Нет доступной сети":"Облако отключено");}
             else show("Разрешены ручные запросы. Сначала получите каталог.");
             updateControls();
         });
-        noByok.setOnCheckedChangeListener((b,v)->{if(!v && busy){client.setEnabled(false,false);enable.setChecked(false);}updateControls();});
+        noByok.setOnCheckedChangeListener((buttonView,v)->{if(!v && busy){client.setEnabled(false,false);enable.setChecked(false);}updateControls();});
         updateModels();setContentView(root);updateControls();
     }
     private Button button(LinearLayout parent,String text,Runnable run){
