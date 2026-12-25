@@ -23,6 +23,13 @@ import kotlinx.coroutines.flow.collect
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import com.neurofusion.ai.routing.AdaptiveRouter
+import com.neurofusion.ai.routing.OpenRouterAssist
+import com.neurofusion.ai.cloud.CloudKeyVault
+import com.neurofusion.ai.cloud.OpenRouterClient
+import com.neurofusion.ai.cloud.OpenRouterHttps
+import com.neurofusion.ai.cloud.PersistentCloudLedger
 
 class ChatActivity : Activity() {
     private external fun gpuCounters(): LongArray
@@ -30,6 +37,10 @@ class ChatActivity : Activity() {
     private var modelRoute="cpu"
     private lateinit var backendPicker: Spinner
     private var latestProof=""
+    private lateinit var modePicker: Spinner
+    private var selectedMode=AdaptiveRouter.Mode.LOCAL_ONLY
+    private var hybridCancel:AdaptiveRouter.Cancel?=null
+    private var hybridDialog:android.app.AlertDialog?=null
     init { System.loadLibrary("neuroprobe") }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var active: Job? = null
@@ -65,7 +76,7 @@ class ChatActivity : Activity() {
         val header = ui.row()
         val brand = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL }
         brand.addView(ui.title("NeuroFusion AI"))
-        brand.addView(ui.caption("Локальный чат  ·  Без интернета"))
+        brand.addView(ui.caption("Локально по умолчанию  ·  Облако с разрешения"))
         header.addView(brand, LinearLayout.LayoutParams(0,-2,1f))
         val menuButton = ui.secondary("Меню").also {
             it.contentDescription = "Дополнительные действия"
@@ -144,9 +155,27 @@ class ChatActivity : Activity() {
         scroll = ScrollView(this).also { it.isFillViewport = true; it.addView(output); conversation.addView(it, LinearLayout.LayoutParams(-1,0,1f)) }
         root.addView(conversation, LinearLayout.LayoutParams(-1,0,1f))
         ui.space(root,8)
+        modePicker = Spinner(this).also { picker ->
+            picker.contentDescription = "Режим ответа"
+            picker.minimumHeight = ui.dp(48)
+            picker.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, listOf("Локально · офлайн", "Авто · с подтверждением", "Облачная помощь · с подтверждением")).also {
+                it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            picker.onItemSelectedListener = object:AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent:AdapterView<*>?) {}
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
+                    selectedMode = when(position) {
+                        1 -> AdaptiveRouter.Mode.AUTO
+                        2 -> AdaptiveRouter.Mode.CLOUD_ASSIST
+                        else -> AdaptiveRouter.Mode.LOCAL_ONLY
+                    }
+                }
+            }
+            root.addView(picker)
+        }
         prompt = ui.composer().also { it.hint="Ваш запрос…";it.maxLines=3;it.filters=arrayOf(android.text.InputFilter.LengthFilter(1600)); root.addView(it) }
         val actions=row(root)
-        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();launchOperation(true){generate(text)} } else status.text="Нужна модель, непустой запрос и допустимая температура" }
+        sendButton=button("Отправить",actions,true){ val text=prompt.text.toString().trim(); if(LocalPolicy.canGenerate(model!=null,active!=null,text.length,thermal)){ prompt.text.clear();val mode=selectedMode;launchOperation(true){ if(mode==AdaptiveRouter.Mode.LOCAL_ONLY) generate(text) else adaptiveTurn(text,mode) } } else status.text="Нужна модель, непустой запрос и допустимая температура" }
         stopButton=button("Стоп",actions){ requestStop() }
         setContentView(root)
         root.requestApplyInsets()
@@ -156,6 +185,7 @@ class ChatActivity : Activity() {
     private fun refresh() {
         val idle = active == null
         backendPicker.isEnabled=idle && model==null
+        modePicker.isEnabled=idle
         importButton.isEnabled=idle
         loadButton.isEnabled=idle && (modelFile.exists() || hasBundle()) && model==null
         unloadButton.isEnabled=idle && model!=null
@@ -315,17 +345,179 @@ class ChatActivity : Activity() {
             if(!completed)status.text="Поток завершён без профиля. Первый фрагмент: "+(first?.toString()?:"нет")
         } finally {monitor.cancelAndJoin();stopJob?.join();stopJob=null}
     }
+
+    // No credential reads or outbound calls in the default LOCAL_ONLY stream.
+    private fun networkValidated():Boolean = runCatching {
+        val cm=getSystemService(android.net.ConnectivityManager::class.java)
+        val cap=cm.getNetworkCapabilities(cm.activeNetwork)
+        cap!=null && cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
+    private fun newCloudClient()=OpenRouterClient(SystemClock::elapsedRealtime,OpenRouterHttps(),PersistentCloudLedger(applicationContext))
+
+    private suspend fun confirmHybrid(title:String, message:String, yes:String):Boolean =
+        suspendCancellableCoroutine { continuation ->
+            if(closing || !continuation.isActive) {
+                if(continuation.isActive) continuation.resume(false)
+                return@suspendCancellableCoroutine
+            }
+            val dialog=android.app.AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                .setNegativeButton("Только локально"){_,_->if(continuation.isActive)continuation.resume(false)}
+                .setPositiveButton(yes){_,_->if(continuation.isActive)continuation.resume(true)}
+                .create()
+            hybridDialog=dialog
+            dialog.setOnDismissListener {
+                if(hybridDialog===dialog)hybridDialog=null
+                if(continuation.isActive)continuation.resume(false)
+            }
+            continuation.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+            dialog.show()
+        }
+
+    private suspend fun adaptiveTurn(text:String, mode:AdaptiveRouter.Mode) {
+        val engine=checkNotNull(model)
+        val token=AdaptiveRouter.Cancel()
+        hybridCancel=token
+        latestProof=""
+        var routeFallback=false
+        try {
+            // No prompt, history, credential or draft goes to the catalogue endpoint.
+            val vault=CloudKeyVault(applicationContext)
+            if(!networkValidated() || !vault.hasKey()){
+                routeFallback=true
+                status.text="Облако недоступно или не подключено; локально."
+            } else if(!confirmHybrid("Проверить бесплатные модели?",
+                    "Получим публичный каталог OpenRouter без текста запроса. Подтвердите бесплатный аккаунт без BYOK (сторонних ключей). Сам текст отправляется только после отдельного подтверждения.",
+                    "Проверить · без BYOK")) {
+                routeFallback=true
+            }
+            if(token.cancelled())return
+            if(routeFallback){ hybridCancel=null; generate(text); return }
+
+            status.text="Проверка бесплатного каталога…"
+            val catalogue=withContext(Dispatchers.IO){
+                val client=newCloudClient()
+                val stop=Runnable { client.setEnabled(false,false) }
+                token.attach(stop)
+                try{
+                    if(token.cancelled() || !networkValidated())emptyList()
+                    else {
+                        client.setEnabled(true,true)
+                        if(token.cancelled())emptyList() else {
+                            val result=client.refreshCatalog(true)
+                            if(result.code==OpenRouterClient.Code.OK)result.value ?: emptyList() else emptyList()
+                        }
+                    }
+                } finally { client.setEnabled(false,false);token.detach(stop) }
+            }
+            if(token.cancelled())return
+            val exactModel=catalogue.filter{it.matches(Regex("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free"))}.sorted().firstOrNull()
+            if(exactModel==null){
+                status.text="Бесплатная модель не подтверждена; локально."
+                hybridCancel=null;generate(text);return
+            }
+            // Grant is exact, ephemeral and not minted until the user expressly accepts.
+            val disclosed=confirmHybrid("Разрешить облачную помощь?",
+                "Модель: "+exactModel+"\n\nТолько этот запрос может быть отправлен OpenRouter:\n\n"+text+
+                "\n\nЧерновик, история и результат локальной проверки не передаются. Автоматического платного перехода нет.", "Разрешить один запрос")
+            if(token.cancelled())return
+            if(!disclosed){hybridCancel=null;generate(text);return}
+            val grant=AdaptiveRouter.Disclosure.afterExplicitConfirmation(text,exactModel,true)
+            output.append("\nВы: "+text+"\nИИ: ")
+            status.text="Локальный черновик · проверяем задачу…"
+            val local=object:AdaptiveRouter.Local {
+                override fun draft(prompt:String,cancel:AdaptiveRouter.Cancel):String=runBlocking {
+                    structuredLocal(engine,AdaptiveRouter.DRAFT_SYSTEM,AdaptiveRouter.draftData(prompt),LocalPolicy.MAX_OUTPUT,cancel)
+                }
+                override fun verify(prompt:String,localDraft:String,cloudAnswer:String,cancel:AdaptiveRouter.Cancel):String=runBlocking {
+                    runOnUiThread { if(!closing && !cancel.cancelled())status.text="Локальная проверка ответа облака…" }
+                    structuredLocal(engine,AdaptiveRouter.CHECK_SYSTEM,AdaptiveRouter.verificationData(prompt,localDraft,cloudAnswer),128,cancel)
+                }
+            }
+            val cloud=OpenRouterAssist(newCloudClient()){
+                val credential=vault.read()
+                OpenRouterAssist.Credentials(credential.key,credential.accountRef)
+            }
+            val router=AdaptiveRouter(local,cloud,AdaptiveRouter.Network { networkValidated() })
+            val result=withContext(Dispatchers.IO){router.run(AdaptiveRouter.Request(text,mode,exactModel,grant),token)}
+            if(token.cancelled() || result.reason==AdaptiveRouter.Reason.CANCELLED){
+                output.append("[отменено]");status.text="Отменено";return
+            }
+            val label=when(result.source){
+                AdaptiveRouter.Source.CLOUD_LOCALLY_CHECKED -> "Облачный ответ · проверен локальной моделью, не гарантия фактов"
+                AdaptiveRouter.Source.LOCAL -> if(result.cloudAttempted) "Локальный ответ · облако не прошло проверку или недоступно" else "Локальный ответ · облако не использовано"
+                else -> "Ответ не получен"
+            }
+            output.append(result.answer.ifBlank { "[нет проверенного ответа]" })
+            output.append("\n["+label+"]")
+            if(result.answer.isNotBlank()){
+                history.add(ChatMessage("user",text));history.add(ChatMessage("assistant",result.answer))
+                while(history.size>4){history.removeAt(0);history.removeAt(0)}
+            }
+            // Adaptive quality is not a GPU benchmark; ordinary local run retains proof.
+            status.text=label
+            scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+        } finally { if(hybridCancel===token)hybridCancel=null;hybridDialog?.dismiss();hybridDialog=null }
+    }
+
+    /** Fresh context for each local structured pass. No simultaneous second model in memory. */
+    private suspend fun structuredLocal(engine:LlmWrapper, system:String, data:String, maxTokens:Int, cancel:AdaptiveRouter.Cancel):String {
+        require(data.length<=4000){"Контекст проверки слишком велик"}
+        require(!cancel.cancelled() && thermal<3){"Отмена или температура"}
+        val lock=Any()
+        var open=true
+        var stopper:Job?=null
+        val stop=Runnable {
+            synchronized(lock){
+                if(open && stopper==null){
+                    stopper=scope.launch(Dispatchers.IO,start=CoroutineStart.LAZY){ engine.stopStream() }
+                    stopper?.start()
+                }
+            }
+        }
+        cancel.attach(stop)
+        try {
+            require(!cancel.cancelled())
+            check(engine.reset()==0){"Не удалось сбросить контекст"}
+            val template=engine.applyChatTemplate(arrayOf(ChatMessage("system",system),ChatMessage("user",data)),null,false).getOrThrow()
+            val out=StringBuilder()
+            var completed=false
+            engine.generateStreamFlow(prompt=template.formattedText,config=GenerationConfig(maxTokens=maxTokens)).collect { event ->
+                when(event){
+                    is LlmStreamResult.Token -> {
+                        if(thermal>=3)cancel.cancel()
+                        if(cancel.cancelled())throw CancellationException("Отменено")
+                        out.append(event.text)
+                        require(out.length<=32768){"Ответ слишком велик"}
+                    }
+                    is LlmStreamResult.Error -> throw event.throwable
+                    is LlmStreamResult.Completed -> completed=true
+                }
+            }
+            require(completed && !cancel.cancelled()){"Неполный ответ"}
+            return out.toString()
+        } finally {
+            cancel.detach(stop)
+            val task=synchronized(lock){open=false;stopper}
+            withContext(NonCancellable){task?.join()}
+        }
+    }
     private fun requestStop(){
+        hybridCancel?.let { token -> token.cancel(); active?.cancel(); status.text="Отмена…";return }
         if (preparingBundle) { active?.cancel(); status.text="Подготовка отменена. Нажмите «Загрузить» для повторной попытки."; return }
         val engine=model?:return
         if(!generation || stopping) return
         stopping=true;if(!closing){status.text="Остановка…";refresh()}
         stopJob=scope.launch { engine.stopStream().onFailure{if(!closing)status.text="Ошибка остановки: "+it.message} }
     }
+    override fun onStop(){
+        hybridCancel?.let { it.cancel();active?.cancel() }
+        super.onStop()
+    }
     override fun onDestroy(){
         closing=true
         val task=active
-        if(generation)requestStop() else task?.cancel()
+        if(hybridCancel!=null){hybridCancel?.cancel();task?.cancel()} else if(generation)requestStop() else task?.cancel()
         scope.launch { task?.join();closeModel();scope.cancel() }
         super.onDestroy()
     }
