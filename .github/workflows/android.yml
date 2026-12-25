@@ -1,6 +1,7 @@
-name: Android diagnostics
+name: Android agent public reader source checks
 on:
   push:
+    branches: ['feature/agent-android-read']
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,13 +47,17 @@ jobs:
           unzip -p app/libs/geniex-android-opencl-v0.10.0.aar jni/arm64-v8a/libggml-base.so > /tmp/ggml-base.so
           readelf --dyn-syms --wide /tmp/ggml-opencl.so | grep nf_opencl_gpu_
           readelf --dyn-syms --wide /tmp/ggml-base.so | grep nf_sched_opencl_splits
-      - name: Build and unit test
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: APK digest
-        run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: neurofusion-opencl-prototype-arm64
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/SHA256SUMS
+      - name: Compile Android source and unit tests (no APK)
+        run: gradle --no-daemon :app:testDebugUnitTest :app:compileDebugKotlin :app:compileDebugJavaWithJavac
+      - name: Verify isolated JVM harness/public-reader tests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nf-deps /tmp/nf-classes
+          fetch() { curl --fail --location --silent --show-error --retry 2 "https://repo.maven.apache.org/maven2/$1" -o "/tmp/nf-deps/${1##*/}"; echo "$2  /tmp/nf-deps/${1##*/}" | sha256sum -c -; }
+          fetch org/json/json/20240303/json-20240303.jar 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+          fetch com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0
+          fetch com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar 67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412
+          fetch org/jetbrains/kotlin/kotlin-stdlib/1.9.10/kotlin-stdlib-1.9.10.jar 55e989c512b80907799f854309f3bc7782c5b3d13932442d0379d5c472711504
+          javac --release 11 -cp '/tmp/nf-deps/*' -d /tmp/nf-classes app/src/main/java/com/neurofusion/ai/harness/*.java tests/agent-harness/*.java
+          java -ea -cp '/tmp/nf-classes:/tmp/nf-deps/*' com.neurofusion.ai.harness.AgentHarnessSelfTest
+          java -ea -cp '/tmp/nf-classes:/tmp/nf-deps/*' com.neurofusion.ai.harness.GitHubPublicSelfTest

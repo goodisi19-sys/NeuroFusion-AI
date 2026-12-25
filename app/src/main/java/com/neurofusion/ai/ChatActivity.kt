@@ -149,6 +149,7 @@ class ChatActivity : Activity() {
                 menu.add(0,2,1,"Лицензии движка")
                 menu.add(0,3,2,"Отчёт теста CPU / GPU")
                 menu.add(0,4,3,"Облако (вручную)")
+                menu.add(0,10,4,"Агент · GitHub (чтение)")
                 menu.add(0,5,4,"Тестирование: проверочный промт")
                 menu.add(0,8,5,"Быстрый локальный тест (4 задачи)")
                 menu.add(0,9,6,"Сравнить CPU / GPU автоматически")
@@ -165,6 +166,7 @@ class ChatActivity : Activity() {
                         7 -> { if(active==null) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Удалить сохранённые результаты тестов?").setNegativeButton("Нет",null).setPositiveButton("Удалить"){_,_->testReport.clear()}.show(); true }
                         8 -> { if(active==null && model!=null && thermal<3) android.app.AlertDialog.Builder(this@ChatActivity).setMessage("Выполнить 4 встроенных локальных теста? История диалога не используется, в отчёт войдут только тестовые запросы, ответы и измерения.").setNegativeButton("Отмена",null).setPositiveButton("Начать"){_,_->runTests(TestReport.cases)}.show();true }
                         9 -> { chooseComparison(); true }
+                        10 -> { if(active==null) startActivity(Intent(this@ChatActivity, com.neurofusion.ai.harness.GitHubReadActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show(); true }
                         else -> false
                     }
                 }
