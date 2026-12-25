@@ -172,6 +172,7 @@ class ChatActivity : Activity() {
                 menu.add(0,7,7,"Удалить журнал тестов")
                 menu.add(0,10,8,"Личная память (локально)")
                 menu.add(0,12,8,"Авто CPU / GPU · по замерам")
+                menu.add(0,14,4,"Агент · GitHub (чтение)")
                 menu.add(0,13,9,"Продолжить ответ локально").isEnabled=active==null && model!=null && (pendingContinuation?.canContinue()==true)
                 setOnMenuItemClickListener { item ->
                     when(item.itemId){
@@ -186,6 +187,7 @@ class ChatActivity : Activity() {
                         9 -> { chooseComparison(); true }
                         12 -> { chooseMeasuredBackend(); true }
                         13 -> { continueLocalAnswer(); true }
+                        14 -> { if(active==null) startActivity(Intent(this@ChatActivity,com.neurofusion.ai.harness.GitHubReadActivity::class.java)) else Toast.makeText(this@ChatActivity,"Сначала завершите операцию",Toast.LENGTH_SHORT).show();true }
                         11 -> {
                             val settingsScroll=ScrollView(this@ChatActivity).apply{addView(panel)}
                             settingsDialog=android.app.AlertDialog.Builder(this@ChatActivity).setTitle("Настройки модели и режима")
