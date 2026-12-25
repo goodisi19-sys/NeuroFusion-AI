@@ -28,8 +28,7 @@ import com.neurofusion.ai.routing.AdaptiveRouter
 import com.neurofusion.ai.routing.OpenRouterAssist
 import com.neurofusion.ai.cloud.CloudKeyVault
 import com.neurofusion.ai.cloud.OpenRouterClient
-import com.neurofusion.ai.cloud.OpenRouterHttps
-import com.neurofusion.ai.cloud.PersistentCloudLedger
+import com.neurofusion.ai.cloud.AndroidCloudClient
 
 class ChatActivity : Activity() {
     private external fun gpuCounters(): LongArray
@@ -353,7 +352,7 @@ class ChatActivity : Activity() {
         cap!=null && cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }.getOrDefault(false)
-    private fun newCloudClient()=OpenRouterClient(SystemClock::elapsedRealtime,OpenRouterHttps(),PersistentCloudLedger(applicationContext))
+    private fun newCloudClient()=AndroidCloudClient.create(applicationContext)
 
     private suspend fun confirmHybrid(title:String, message:String, yes:String):Boolean =
         suspendCancellableCoroutine { continuation ->
