@@ -1,0 +1,16 @@
+name: Bundle tools unit tests
+on:
+  push:
+    paths:
+      - 'scripts/assemble-bundled-apk.py'
+      - 'scripts/test_assemble_bundled_apk.py'
+      - '.github/workflows/bundle-tools.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/test_assemble_bundled_apk.py
