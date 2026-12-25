@@ -17,7 +17,7 @@ public final class ChatCompletionBudget {
     public static final int MAX_CONTINUATIONS=2;
     public static final int MAX_COMBINED_CHARS=32768;
     public enum Kind { SHORT, DIRECT_REASONING, GENERAL, CONTINUATION }
-    public enum Outcome { COMPLETE, TRUNCATED, POSSIBLE_BUDGET_LIMIT, CONTEXT_OVERFLOW, CANCELLED, UNCONFIRMED }
+    public enum Outcome { COMPLETE, TRUNCATED, POSSIBLE_BUDGET_LIMIT, CONTEXT_OVERFLOW, PROBE_MISMATCH, CANCELLED, UNCONFIRMED }
     private static final Pattern DIRECT=Pattern.compile("(?iu)(?<![\\p{L}\\p{N}])(?:кто|сколько|реши|вычисли|рассчитай|задача|логика|профессии|возраст|докажи|solve|calculate|how many|who is|logic puzzle)(?![\\p{L}\\p{N}])");
     private static final Pattern OTHER=Pattern.compile("(?iu)(?<![\\p{L}\\p{N}])(?:напиши|сочини|стих|рассказ|переведи|код|программу|подробно|пошагово|эссе|write|translate|poem|story|code|detailed)(?![\\p{L}\\p{N}])");
     public static final String ANSWER_FIRST="Answer in the user's language. Give the result first, then brief reasoning.";
@@ -40,14 +40,17 @@ public final class ChatCompletionBudget {
         return 768;
     }
     public static final class Plan {
-        public final int context, promptUpperBound, reserve, maxOutput, preferredOutput, historyPairsDropped;
-        public final boolean knownByteBpe;
+        public final int context, promptUpperBound, budgetPromptTokens, reserve, maxOutput, preferredOutput, historyPairsDropped;
+        public final Integer measuredPromptTokens;
+        public final boolean knownByteBpe,probeConflict;
         public final Kind kind;
-        private Plan(int context,int bound,int output,int preferred,int dropped,boolean known,Kind kind){
-            this.context=context;this.promptUpperBound=bound;this.reserve=RESERVE;this.maxOutput=output;
-            this.preferredOutput=preferred;this.historyPairsDropped=dropped;this.knownByteBpe=known;this.kind=kind;
+        private Plan(int context,int bound,Integer measured,int output,int preferred,int dropped,boolean known,Kind kind,boolean conflict){
+            this.context=context;this.promptUpperBound=bound;this.measuredPromptTokens=measured;
+            this.budgetPromptTokens=measured==null?bound:measured;this.reserve=RESERVE;this.maxOutput=output;
+            this.preferredOutput=preferred;this.historyPairsDropped=dropped;this.knownByteBpe=known;this.kind=kind;this.probeConflict=conflict;
         }
-        public boolean canGenerate(){return maxOutput>=MIN_OUTPUT;}
+        public boolean canGenerate(){return !probeConflict && maxOutput>=MIN_OUTPUT;}
+        public boolean canProbe(){return !probeConflict && knownByteBpe && measuredPromptTokens==null && maxOutput>0 && maxOutput<preferredOutput;}
         public boolean shouldDropHistory(int remainingPairs){return remainingPairs>0 && maxOutput<preferredOutput;}
     }
     public static Plan plan(String formatted,int context,boolean knownByteBpe,Kind kind,int droppedPairs) {
@@ -59,7 +62,30 @@ public final class ChatCompletionBudget {
         int available=(int)Math.max(0L,(long)context-estimate-RESERVE);
         int output=Math.min(desired(kind),available);
         int preferred=Math.min(desired(kind),Math.max(MIN_OUTPUT,context/2));
-        return new Plan(context,estimate,output,preferred,droppedPairs,knownByteBpe,kind);
+        return new Plan(context,estimate,null,output,preferred,droppedPairs,knownByteBpe,kind,false);
+    }
+    /** Refine a safe known-byte-BPE plan with a one-token prefill probe on the exact
+     * formatted prompt and same loaded engine, after reset. Only trust completed
+     * native profiles with a normal one-token termination. Actual generation must
+     * reset the engine again and reuse the exact same formatted text.
+     */
+    public static Plan refineFromProbe(Plan original,boolean completed,String rawReason,Long promptTokens,Long generatedTokens){
+        if(original==null)throw new IllegalArgumentException("Missing plan");
+        String reason=rawReason==null?"":rawReason.trim().toLowerCase(Locale.ROOT);
+        if(!original.canProbe() || !completed)return original;
+        // A contradictory native result is not merely missing evidence. Do not
+        // trust a fallback bound or cap if the backend exceeded it.
+        if("context_length".equals(reason) || "user".equals(reason) || "cancelled".equals(reason) || "canceled".equals(reason) ||
+           (promptTokens!=null && (promptTokens>original.context || promptTokens>(long)original.promptUpperBound+original.reserve)) ||
+           (generatedTokens!=null && generatedTokens>1))
+            return new Plan(original.context,original.promptUpperBound,null,0,original.preferredOutput,
+                    original.historyPairsDropped,original.knownByteBpe,original.kind,true);
+        if(promptTokens==null || generatedTokens==null || promptTokens<=0 || generatedTokens<0 ||
+            !("length".equals(reason) || "eos".equals(reason) || "stop_sequence".equals(reason)))return original;
+        int available=Math.max(0,original.context-promptTokens.intValue()-original.reserve);
+        return new Plan(original.context,original.promptUpperBound,promptTokens.intValue(),
+                Math.min(desired(original.kind),available),original.preferredOutput,
+                original.historyPairsDropped,original.knownByteBpe,original.kind,false);
     }
     /** Exact response text kept separate from status and diagnostic metadata. */
     public static final class Completion {
@@ -91,6 +117,8 @@ public final class ChatCompletionBudget {
         else if(promptTokens!=null && generatedTokens!=null && promptTokens>=0 && generatedTokens>=0 &&
                 (promptTokens>plan.context || generatedTokens>(long)plan.context-promptTokens))
             outcome=Outcome.CONTEXT_OVERFLOW;
+        else if(plan.measuredPromptTokens!=null && (promptTokens==null || promptTokens.longValue()!=plan.measuredPromptTokens.longValue()))
+            outcome=Outcome.PROBE_MISMATCH;
         else if("length".equals(raw) || "context_length".equals(raw) || "max_tokens".equals(raw))
             outcome=Outcome.TRUNCATED;
         else if("eos".equals(raw) || "stop_sequence".equals(raw))outcome=Outcome.COMPLETE;

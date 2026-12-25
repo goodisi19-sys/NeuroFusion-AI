@@ -6,14 +6,61 @@ import static org.junit.Assert.*;
 import static com.neurofusion.ai.ChatCompletionBudget.*;
 
 public final class ChatCompletionBudgetTest {
-    @Test public void realisticLogicQuestionGetsMoreThanOld512WhenContextAllows(){
+    @Test public void shortLogicQuestionGetsMoreThanOld512WithoutProbe(){
         String formatted="<|im_start|>system\n"+ANSWER_FIRST+"<|im_end|>\n<|im_start|>user\n"+
             "Анна, Борис и Виктор — инженер, врач и учитель. Борис старше врача, врач старше Анны. Кто кем работает?"+
             "<|im_end|>\n<|im_start|>assistant\n";
         Plan p=plan(formatted,1024,true,Kind.DIRECT_REASONING,1);
-        assertTrue(p.canGenerate());assertTrue(p.maxOutput>512);
+        assertTrue(p.canGenerate());assertTrue(p.maxOutput>512);assertFalse(p.canProbe());
         assertEquals(formatted.getBytes(StandardCharsets.UTF_8).length,p.promptUpperBound);
         assertTrue(p.promptUpperBound+p.maxOutput+p.reserve<=1024);
+    }
+    @Test public void exactLongRussianQuestionWouldRegressWithoutNativeProbe(){
+        String q="У Анны, Бориса и Виктора разные профессии: врач, инженер и учитель. Анна не врач, Борис не инженер, Виктор не учитель. Врач старше Анны, а Борис старше врача. Кто кем работает и какой порядок возраста? Обоснуй ответ и проверь, все ли условия соблюдены.";
+        String rendered="<|im_start|>system\n"+ANSWER_FIRST+"<|im_end|>\n<|im_start|>user\n"+
+                q+"<|im_end|>\n<|im_start|>assistant\n";
+        // Illustrative rendered template, actual app counts native template output.
+        Plan conservative=plan(rendered,1024,true,Kind.DIRECT_REASONING,1);
+        assertTrue(conservative.maxOutput<512);assertTrue(conservative.canProbe());
+        assertTrue(conservative.promptUpperBound+conservative.reserve+1<=1024);
+        // Synthetic native profile, NOT a measured physical/model token count.
+        Plan measured=refineFromProbe(conservative,true,"length",128L,1L);
+        assertEquals(Integer.valueOf(128),measured.measuredPromptTokens);
+        assertEquals(864,measured.maxOutput);assertTrue(measured.maxOutput>512);
+        assertTrue(measured.budgetPromptTokens+measured.maxOutput+measured.reserve<=1024);
+        assertFalse(measured.canProbe());
+    }
+    @Test public void probeOnlyKnownSafeAndNeededAndOneValidNativeProfile(){
+        Plan enough=plan("a".repeat(300),1024,true,Kind.DIRECT_REASONING,0);
+        Plan tight=plan("a".repeat(700),1024,true,Kind.DIRECT_REASONING,0);
+        Plan unsafe=plan("a".repeat(993),1024,true,Kind.DIRECT_REASONING,0);
+        Plan unknown=plan("a".repeat(250),1024,false,Kind.DIRECT_REASONING,0);
+        assertFalse(enough.canProbe());assertTrue(tight.canProbe());assertFalse(unsafe.canProbe());assertFalse(unknown.canProbe());
+        assertSame(unsafe,refineFromProbe(unsafe,true,"length",100L,1L));
+        assertSame(unknown,refineFromProbe(unknown,true,"length",100L,1L));
+        assertSame(enough,refineFromProbe(enough,true,"length",100L,1L));
+        assertSame(tight,refineFromProbe(tight,false,"length",100L,1L));
+        assertSame(tight,refineFromProbe(tight,true,null,100L,1L));
+        assertTrue(refineFromProbe(tight,true,"user",100L,1L).probeConflict);
+        assertSame(tight,refineFromProbe(tight,true,"length",0L,1L));
+        assertTrue(refineFromProbe(tight,true,"length",900L,1L).probeConflict);
+        assertFalse(refineFromProbe(tight,true,"length",900L,1L).canGenerate());
+        assertTrue(refineFromProbe(tight,true,"length",100L,2L).probeConflict);
+        assertTrue(refineFromProbe(tight,true,"context_length",100L,1L).probeConflict);
+        assertSame(tight,refineFromProbe(tight,true,"length",null,1L));
+        Plan veryTight=plan("a".repeat(980),1024,true,Kind.DIRECT_REASONING,0);
+        assertFalse(veryTight.canGenerate());assertTrue(veryTight.canProbe());
+        assertTrue(refineFromProbe(veryTight,true,"eos",200L,0L).canGenerate());
+    }
+    @Test public void nativePromptCountMustMatchAfterReset(){
+        Plan original=plan("a".repeat(700),1024,true,Kind.DIRECT_REASONING,0);
+        Plan refined=refineFromProbe(original,true,"length",125L,1L);
+        Completion good=finish("Итог","eos",125L,200L,true,false,refined);
+        assertTrue(good.finalAnswer());
+        Completion mismatched=finish("Итог","eos",126L,200L,true,false,refined);
+        assertEquals(Outcome.PROBE_MISMATCH,mismatched.outcome);assertEquals("eos",mismatched.sdkStopReason);
+        assertFalse(mismatched.finalAnswer());assertFalse(mismatched.mayContinue());
+        assertEquals(Outcome.PROBE_MISMATCH,finish("Итог","eos",null,200L,true,false,refined).outcome);
     }
     @Test public void historyPairsEvictedOnlyWhenBudgetInsufficient(){
         Plan full=plan("a".repeat(780),1024,true,Kind.DIRECT_REASONING,0);

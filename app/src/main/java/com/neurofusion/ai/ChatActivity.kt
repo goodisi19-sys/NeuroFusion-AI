@@ -59,6 +59,8 @@ class ChatActivity : Activity() {
     private var stopJob: Job? = null
     private var model: LlmWrapper? = null
     private var generation = false
+    // Non-streaming prompt formatting/reset phases: Stop marks intent, not native stopStream.
+    private var interactivePreparing=false
     private var stopping = false
     private var closing = false
     private var preparingBundle = false
@@ -340,7 +342,7 @@ class ChatActivity : Activity() {
             try { block() }
             catch(e:CancellationException){ throw e }
             catch(e:Throwable){ if(!closing)status.text="Ошибка: "+(e.message?:e.javaClass.simpleName) }
-            finally{ generation=false;stopping=false;active=null;if(!closing)refresh() }
+            finally{ generation=false;stopping=false;interactivePreparing=false;active=null;if(!closing)refresh() }
         }
         refresh()
         active?.start()
@@ -474,7 +476,7 @@ class ChatActivity : Activity() {
                 val formatted=formatWithInstruction(listOf(ChatMessage("user",continuation.question),
                     ChatMessage("assistant",tail),ChatMessage("user",ChatCompletionBudget.CONTINUE_USER)))
                 val plan=ChatCompletionBudget.plan(formatted,loadedContext,known,kind,0)
-                if(plan.canGenerate()){
+                if(plan.canGenerate() || plan.canProbe()){
                     val candidate=PreparedInteractive(formatted,plan)
                     if(plan.maxOutput>=plan.preferredOutput)return candidate
                     if(best==null || plan.maxOutput>best.plan.maxOutput)best=candidate
@@ -488,7 +490,7 @@ class ChatActivity : Activity() {
                     val formatted=formatWithInstruction(listOf(ChatMessage("user",continuation.question),
                         ChatMessage("assistant",tail),ChatMessage("user",ChatCompletionBudget.CONTINUE_USER)))
                     val plan=ChatCompletionBudget.plan(formatted,loadedContext,known,kind,0)
-                    if(plan.canGenerate())return PreparedInteractive(formatted,plan)
+                    if(plan.canGenerate() || plan.canProbe())return PreparedInteractive(formatted,plan)
                 }
             }
             return best?:error("Недостаточно места в контексте для продолжения. Исходный вопрос не обрезан; задайте более короткий запрос.")
@@ -502,10 +504,10 @@ class ChatActivity : Activity() {
             if(plan.shouldDropHistory(recent.size/2)){
                 recent.removeAt(0);recent.removeAt(0);dropped++;continue
             }
-            if(!plan.canGenerate() && instruction.isNotEmpty()){
+            if(!plan.canGenerate() && !plan.canProbe() && instruction.isNotEmpty()){
                 instruction="";continue // preserve original question before removing optional guidance
             }
-            check(plan.canGenerate()){"Запрос не помещается с запасом на ответ в текущий контекст. Сократите запрос; его текст не был обрезан."}
+            check(plan.canGenerate() || plan.canProbe()){"Запрос не помещается с запасом на ответ в текущий контекст. Сократите запрос; его текст не был обрезан."}
             return PreparedInteractive(formatted,plan)
         }
     }
@@ -515,7 +517,7 @@ class ChatActivity : Activity() {
         val request=modelRoute
         status.text=request+" • генерация; GPU не считается доказанным до отчёта"
         output.append(if(test!=null) "\nТест "+test.id+": "+text+"\nИИ: " else if(continuation!=null) "\nПродолжение локально:\nИИ: " else "\nВы: "+text+"\nИИ: ")
-        if(test==null){lastLocalCompletion=null;pendingContinuation=null}
+        if(test==null){lastLocalCompletion=null;pendingContinuation=null;latestProof="";interactivePreparing=true}
         val answer=StringBuilder()
         val pss=AtomicLong(Debug.getPss())
         val testBeforeRam=if(test!=null)memoryAvailable() else 0L
@@ -528,12 +530,16 @@ class ChatActivity : Activity() {
         var completed=false
         var first:Long?=null
         val started=SystemClock.elapsedRealtime()
-        val counterBefore=withContext(Dispatchers.IO){gpuCounters()}
+        var counterBefore=withContext(Dispatchers.IO){gpuCounters()}
         var profile:com.geniex.sdk.bean.ProfilingData?=null
         var testError:String?=null
         var testDelta:List<Long> = emptyList()
         var testProven=false
         var interactivePlan:ChatCompletionBudget.Plan?=null
+        var probeMs:Long?=null
+        var probeProfile:com.geniex.sdk.bean.ProfilingData?=null
+        var probeError:String?=null
+        var probeContextError=false
         try {
             check(engine.reset()==0){"Не удалось сбросить контекст"}
             val formatted:String
@@ -544,10 +550,55 @@ class ChatActivity : Activity() {
                 maxTokens=if(comparisonId!=null)DeviceComparisonPlan.MAX_OUTPUT else LocalPolicy.MAX_OUTPUT
             }else{
                 val prepared=prepareInteractive(engine,text,continuation)
-                formatted=prepared.formatted;interactivePlan=prepared.plan;maxTokens=prepared.plan.maxOutput
+                formatted=prepared.formatted
+                var resolved=prepared.plan
+                if(stopping || thermal>=3){output.append("\n[Отменено до начала ответа]");status.text="Отмена";return@coroutineScope}
+                if(resolved.canProbe()){
+                    // Safe upper bound already fits context+reserve with 1 token.
+                    // Same exact formatted string, same engine; initial reset above cleared KV.
+                    // Never stream probe output to chat/history or call cloud.
+                    status.text=request+" • проверка размера запроса (1 локальный токен)…"
+                    val probeStart=SystemClock.elapsedRealtime()
+                    var probeCompleted=false
+                    interactivePreparing=false
+                    try{
+                        engine.generateStreamFlow(prompt=formatted,config=GenerationConfig(maxTokens=1))
+                            .collect { event ->
+                                when(event){
+                                    is LlmStreamResult.Token -> {if(thermal>=3 && !stopping)requestStop()}
+                                    is LlmStreamResult.Error -> throw event.throwable
+                                    is LlmStreamResult.Completed -> {probeCompleted=true;probeProfile=event.profile}
+                                }
+                            }
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){probeError=e.javaClass.simpleName;val detail=e.message.orEmpty().lowercase(java.util.Locale.ROOT)
+                        probeContextError=(detail.contains("context") && detail.contains("length")) || detail.contains("-200004")}
+                    finally{interactivePreparing=true}
+                    probeMs=SystemClock.elapsedRealtime()-probeStart
+                    val measured=probeProfile
+                    val probeReason=measured?.stopReason?.trim()?.lowercase(java.util.Locale.ROOT)
+                    if(stopping || thermal>=3 || probeReason=="user" || probeReason=="cancelled" || probeReason=="canceled"){
+                        output.append("\n[Отменено до начала ответа]");status.text="Отмена проверки размера запроса";return@coroutineScope
+                    }
+                    resolved=ChatCompletionBudget.refineFromProbe(resolved,probeCompleted && probeError==null,measured?.stopReason,
+                        measured?.promptTokens,measured?.generatedTokens)
+                    // Pinned SDK reset clears KV cache and sampling; no reuse/count contamination.
+                    check(engine.reset()==0){"Не удалось сбросить контекст после проверки размера запроса"}
+                    // Proof for the actual answer must not include GPU work from the probe/reset.
+                    counterBefore=withContext(Dispatchers.IO){gpuCounters()}
+                    probeMs=SystemClock.elapsedRealtime()-probeStart
+                    if(stopping || thermal>=3){
+                        output.append("\n[Отменено до начала ответа]");status.text="Отмена проверки размера запроса";return@coroutineScope
+                    }
+                }
+                if(stopping || thermal>=3){output.append("\n[Отменено до начала ответа]");status.text="Отмена";return@coroutineScope}
+                check(!probeContextError && !resolved.probeConflict){"Нативная проверка противоречит безопасному лимиту; генерация прекращена."}
+                check(resolved.canGenerate()){"Не удалось подтвердить достаточный бюджет ответа. Исходный вопрос не обрезан; сократите запрос."}
+                interactivePlan=resolved;maxTokens=resolved.maxOutput
                 status.text=request+" • лимит ответа "+maxTokens+"; контекст "+loadedContext+
-                    (if(prepared.plan.historyPairsDropped>0)" • без "+prepared.plan.historyPairsDropped+" старых пар" else "")
+                    (if(resolved.historyPairsDropped>0)" • без "+resolved.historyPairsDropped+" старых пар" else "")
             }
+            if(test==null)interactivePreparing=false
             engine.generateStreamFlow(prompt=formatted,config=GenerationConfig(maxTokens=maxTokens))
                 .buffer(Channel.UNLIMITED).collect{ event ->
                     when(event){
@@ -563,6 +614,7 @@ class ChatActivity : Activity() {
                         }
                     }
                 }
+            if(test==null)interactivePreparing=true
             val after=withContext(Dispatchers.IO){gpuCounters()}
             val proven=request=="gpu" && completed && LocalPolicy.gpuProof(counterBefore,after)
             val delta=if(counterBefore.size==3 && after.size==3) after.indices.map{if(counterBefore[it]<0||after[it]<counterBefore[it])-1 else after[it]-counterBefore[it]} else emptyList()
@@ -573,7 +625,10 @@ class ChatActivity : Activity() {
             if(test==null){
                 val budget=checkNotNull(interactivePlan)
                 latestProof+="; prompt_bound_bytes_based="+budget.promptUpperBound+"; budget="+budget.maxOutput+
-                    "; context="+budget.context+"; prompt_tokens="+(p?.promptTokens?:"unknown")+"; sdk_stop_reason="+(p?.stopReason?:"unknown")
+                    "; context="+budget.context+"; prompt_tokens="+(p?.promptTokens?:"unknown")+"; sdk_stop_reason="+(p?.stopReason?:"unknown")+
+                    "; budget_prompt_tokens="+budget.budgetPromptTokens+"; measured_prompt_tokens="+(budget.measuredPromptTokens?:"none")+
+                    "; budget_probe_ms="+(probeMs?:"none")+"; budget_probe_stop_reason="+(probeProfile?.stopReason?:"unknown")+
+                    "; budget_probe_error="+(probeError?:"none")
             }
             android.util.Log.i("NeuroFusionProof",latestProof)
             if(p!=null)status.text=latestProof
@@ -595,6 +650,7 @@ class ChatActivity : Activity() {
                     ChatCompletionBudget.Outcome.TRUNCATED -> "Ответ достиг лимита SDK; возможен неполный итог"
                     ChatCompletionBudget.Outcome.POSSIBLE_BUDGET_LIMIT -> "Достигнут заданный бюджет; причина остановки SDK не подтверждена"
                     ChatCompletionBudget.Outcome.CONTEXT_OVERFLOW -> "Профиль сообщает превышение контекста; ответ не считается полным"
+                    ChatCompletionBudget.Outcome.PROBE_MISMATCH -> "Размер запроса в двух профилях не совпал; завершение не подтверждено"
                     ChatCompletionBudget.Outcome.CANCELLED -> "Генерация остановлена"
                     ChatCompletionBudget.Outcome.UNCONFIRMED -> "Полное завершение ответа не подтверждено SDK"
                 }
@@ -608,6 +664,7 @@ class ChatActivity : Activity() {
             if(test!=null)testError=e.javaClass.simpleName
             throw e
         } finally {
+            if(test==null)interactivePreparing=false
             withContext(NonCancellable){monitor.cancelAndJoin();stopJob?.join();stopJob=null
                 if(test!=null && identity!=null){
                     val p=profile
@@ -820,6 +877,7 @@ class ChatActivity : Activity() {
         val engine=model?:return
         if(!generation || stopping) return
         stopping=true;if(!closing){status.text="Остановка…";refresh()}
+        if(interactivePreparing)return // no native stream is running; preparation checks stopping before actual generation
         stopJob=scope.launch { engine.stopStream().onFailure{if(!closing)status.text="Ошибка остановки: "+it.message} }
     }
     override fun onStop(){

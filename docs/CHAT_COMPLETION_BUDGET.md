@@ -35,9 +35,8 @@ more conservative estimate (bytes + 2 per Unicode code point); this is not a
 formal bound for every possible normalization/tokenizer. Verify on returned
 native profile, flag overflow if prompt + generated > loaded context. A safe
 overestimate can reject a prompt that would actually fit; report it and never
-silently clip the current user question. Implement a real count from the same
-loaded tokenizer in a future SDK revision if benchmark evidence requires it;
-do not load a second model or context just for counting.
+silently clip the current user question. Where the byte ceiling safely fits
+but under-allocates output, refine with the following bounded local probe.
 
 Interactive output target cap: greeting/ack 256, ordinary 768, direct logic/math
 896, explicit continuation 896; always at most loadedContext minus bound minus
@@ -46,10 +45,42 @@ assistant pairs to approach the preferred reserve (half context or target cap).
 Never truncate current user text. Optional short answer-first system guidance
 only for direct reasoning questions, not creative writing/code/translation or
 explicit detail requests. If model template rejects system role, retry without
-optional instruction. If even current question does not leave minimum reserve,
-report a shorter-question requirement; do not generate or hide a clipped prompt.
+optional instruction. If even current question does not leave minimum reserve and cannot safely use
+the one-token probe, report a shorter-question requirement; do not generate
+or hide a clipped prompt.
 The actual model may ignore style instructions: compare the expected final
 answer, not just stream success.
+
+### One-token prefill probe (known bundled Qwen3 only)
+
+The exact reported RU problem is 451 UTF-8 bytes before template overhead.
+An illustrative Qwen template + answer-first guidance is ~606 bytes, leaving
+only 386 output tokens with the conservative byte ceiling: worse than old512.
+Do not declare this safe estimate an improvement. When the conservative
+formatted ceiling + reserve + 1 fits loaded context, but output is below
+preferred target (e.g. 512 for direct reasoning at 1024), perform **one silent
+local one-token generation** on the exact formatted prompt. No probe on ample
+budget, unknown imported tokenizer, or unsafe upper bound. The engine is reset
+before probe; pinned SDK documents reset as clearing KV and sampling state.
+Capture native Completed profile promptTokens/generatedTokens/stopReason, accept
+only completed, plausible count, <=1 generated token and explicit normal reason
+length/eos/stop_sequence. This is measured native count, not an estimate.
+Do not display or keep the probe's output, add history, or send cloud.
+If cancelled or hot, stop without answering or latching proof. If invalid or
+missing profile/error, retain the conservative plan if it can still generate;
+contradictory native evidence (over-context count, exceeded one-token cap,
+context_length or native cancellation) fails closed instead of trusting a
+contradicted upper bound. Reset the same engine again (no model reload/new KV
+allocation), reuse byte-for-byte identical formatted prompt, and compute max
+output <= loadedContext - actual measured promptTokens - reserve. Native GPU
+counter baseline is re-captured **after** probe/reset; proof must measure
+actual generation, not probe. Record added probe overhead ms, measured count,
+raw probe reason/error and final native prompt/output metrics separately.
+Actual-generation count must agree with probe count; mismatch is not treated as
+final completion. User cancellation checked before actual generation. In non-streaming formatting/reset phases, Stop marks intent without invoking native stopStream concurrently with reset; during probe/answer stream it stops native generation. Explicit native context error also fails closed. Extra
+prefill is material on CPU and included in wall/first-fragment latency; do not
+run it unnecessarily. A future count-only API on the same loaded tokenizer
+would be preferable once available. No context or model memory increase.
 
 ## Completion, copy, and continuation
 
@@ -59,7 +90,7 @@ requested plan, streamCompleted and outcome. EOS/stop_sequence are normal
 termination, length/context_length truncated, user cancellation distinct,
 unknown/missing reason stays unknown. If native generated count reaches the
 request cap but reason is missing/unknown, label possible budget limit, **do not**
-substitute a reason. Any observed context overflow is distinctly marked. These
+substitute a reason. Any observed context overflow or measured probe/final prompt-count mismatch is distinctly marked. These
 are mechanical termination classifications, not correctness guarantees.
 
 Only final normally-terminated answers are added to history. Partial fragments
@@ -86,14 +117,16 @@ altering the original question. Never include memory in cloud requests/continuat
 
 ## Acceptance and tests
 
-`ChatCompletionBudgetTest` verifies representative RU logic template has >512
-safe output tokens while staying in 1024 context, history-pair eviction decision,
+`ChatCompletionBudgetTest` verifies short RU logic template has >512 safe output tokens without probe, exact long
+reported RU prompt's conservative regression and **synthetic** native probe refinement
+(does not claim actual device count), safe/unsafe probe cases and mismatch detection,
+history-pair eviction decision,
 large-input refusal, optional direct-answer guidance, imported estimate, raw
 length/context/eos/user/unknown reasons, profile overflow, copy text isolation,
 Unicode tail and two-continuation cap. It does not test native inference or
 guarantee semantic correctness. Physical acceptance: same 4B model/context,
 ask the exact professions problem after greeting; capture native stop_reason,
-input/output token counts, budget, response and expected Anna=engineer,
+input/output token counts, requested budget, measured probe count/overhead if used, response and expected Anna=engineer,
 Victor=doctor, Boris=teacher, age B>V>A. If truncated, confirm visible label,
 manual continuation locally, no unexpected cloud, final conclusion. Compare
 wall time/PSS/thermal to 0.3. No change to benchmark prompts/samplers or fixed
