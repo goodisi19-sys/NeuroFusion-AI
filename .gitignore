@@ -5,3 +5,6 @@
 *.iml
 
 /app/libs/*.aar
+
+/app/src/main/assets/models/*.gguf
+/app/src/main/assets/models/*.part

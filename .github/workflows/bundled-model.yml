@@ -1,0 +1,54 @@
+name: Bundled offline model (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android packages
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          [[ -x "$SDKMANAGER" ]]
+          "$SDKMANAGER" --version
+          (set +o pipefail; yes | "$SDKMANAGER" --licenses)
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "ndk;27.0.12077973" "cmake;3.22.1"
+      - name: Fetch pinned CPU runtime
+        run: |
+          mkdir -p app/libs
+          curl --retry 3 --fail --location --silent --show-error https://github.com/qualcomm/GenieX/releases/download/v0.10.0/geniex-android-aar-cpu-v0.10.0.aar -o app/libs/geniex-android-aar-cpu-v0.10.0.aar
+          echo "7b3ac1b8c49a0eec409492dc799ed1b75069d72e41311833349167ca84c71af3  app/libs/geniex-android-aar-cpu-v0.10.0.aar" | sha256sum -c -
+          unzip -Z1 app/libs/geniex-android-aar-cpu-v0.10.0.aar > runtime-entries.txt
+          if grep -E 'jni/.*(libQnn|libgeniex_plugin_qairt|libggml-htp|libggml-opencl)' runtime-entries.txt; then echo 'Non-CPU runtime found'; exit 1; fi
+      - name: Fetch one pinned licensed GGUF
+        run: |
+          mkdir -p app/src/main/assets/models
+          file=app/src/main/assets/models/Qwen3.5-2B-Q4_0.gguf
+          curl --retry 3 --fail --location --silent --show-error https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_0.gguf -o "$file.part"
+          test "$(stat -c %s "$file.part")" = 1214873856
+          echo "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1  $file.part" | sha256sum -c -
+          mv "$file.part" "$file"
+      - name: Build and unit test
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify packaged model and APK size
+        run: python3 scripts/verify-bundled-apk.py app/build/outputs/apk/debug/app-debug.apk
+      - name: APK digest
+        run: cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: neurofusion-bundled-offline-arm64
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/SHA256SUMS
